@@ -29,12 +29,12 @@ export function crudRouter(table) {
     res.json = function (payload) {
       if (table === "profiles" && payload && Array.isArray(payload.data)) {
         payload.data = payload.data.map((row) => {
-          const { password_hash, ...rest } = row;
+          const { password_hash: _password_hash, ...rest } = row;
           return rest;
         });
       }
       if (table === "profiles" && payload && payload.data && !Array.isArray(payload.data)) {
-        const { password_hash, ...rest } = payload.data;
+        const { password_hash: _password_hash, ...rest } = payload.data;
         payload.data = rest;
       }
       return origJson.call(this, payload);
@@ -55,7 +55,7 @@ export function crudRouter(table) {
         params.push(...branch.params);
       }
 
-      const clientScope = req.user.role === "client" && CLIENT_READ_TABLES.has(table);
+      const clientScope = req.user.role === "client" && CLIENT_READ_TABLES.has(table) && cols.includes("client_id");
       if (clientScope) {
         if (req.user.client_id) {
           where.push("`client_id` = ?");
@@ -168,7 +168,9 @@ export function crudRouter(table) {
         data.branch_id = req.user.branch_id;
       }
       if (cols.includes("branch_id") && isSuperAdmin(req.user) && !data.branch_id) {
-        return res.status(400).json({ error: "Branch is required" });
+        const main = await query("select id from branches where is_main = 1 limit 1");
+        if (!main.length) return res.status(400).json({ error: "Branch is required" });
+        data.branch_id = main[0].id;
       }
 
       if (!data.id) data.id = randomUUID();
@@ -216,10 +218,16 @@ export function crudRouter(table) {
       const branch = branchConstraint(req.user, cols);
       if (branch?.error) return res.status(403).json({ error: branch.error });
 
+      let deptScope = null;
+      if (deptScoped && cols.includes("department") && req.query.department && DEPARTMENTS.includes(String(req.query.department))) {
+        deptScope = { where: "`department` = ?", params: [String(req.query.department)] };
+      }
+
       const values = updateCols.map((k) => toSqlValue(k, body[k]));
       values.push(req.params.id);
       if (branch) values.push(...branch.params);
-      const sql = `update \`${table}\` set ${updateCols.map((c) => `\`${c}\` = ?`).join(", ")} where id = ?${branch ? ` and ${branch.where}` : ""}`;
+      if (deptScope) values.push(...deptScope.params);
+      const sql = `update \`${table}\` set ${updateCols.map((c) => `\`${c}\` = ?`).join(", ")} where id = ?${branch ? ` and ${branch.where}` : ""}${deptScope ? ` and ${deptScope.where}` : ""}`;
       const result = await query(sql, values);
       if (!result.affectedRows) return res.status(404).json({ error: "Not found" });
       res.json({ ok: true });
@@ -236,7 +244,12 @@ export function crudRouter(table) {
       if (branch?.error) return res.status(403).json({ error: branch.error });
       const params = [req.params.id];
       if (branch) params.push(...branch.params);
-      const sql = `delete from \`${table}\` where id = ?${branch ? ` and ${branch.where}` : ""}`;
+      let deptScope = null;
+      if (DEPT_SCOPED_TABLES.has(table) && cols.includes("department") && req.query.department && DEPARTMENTS.includes(String(req.query.department))) {
+        deptScope = { where: "`department` = ?", params: [String(req.query.department)] };
+      }
+      if (deptScope) params.push(...deptScope.params);
+      const sql = `delete from \`${table}\` where id = ?${branch ? ` and ${branch.where}` : ""}${deptScope ? ` and ${deptScope.where}` : ""}`;
       const result = await query(sql, params);
       if (!result.affectedRows) return res.status(404).json({ error: "Not found" });
       res.json({ ok: true });

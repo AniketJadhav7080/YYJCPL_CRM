@@ -36,7 +36,7 @@ export function useCrud<T extends Record<string, any>>(
         cache.set(cacheKey, { data: d, ts: Date.now() });
         setData(d as T[]);
       }
-    } catch {}
+    } catch { /* query failed - keep current data */ }
     setLoading(false);
   }, [table, fieldsKey, orderBy.column, orderBy.ascending, cacheKey]);
 

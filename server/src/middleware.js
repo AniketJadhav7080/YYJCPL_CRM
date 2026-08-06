@@ -37,6 +37,9 @@ export function requireTable(table) {
   return (req, res, next) => {
     const conf = TABLES[table];
     if (!conf) return res.status(404).json({ error: "Unknown resource" });
+    if (table === "profiles" && (req.method === "POST" || req.method === "DELETE")) {
+      return res.status(403).json({ error: "Use the user management API for this operation" });
+    }
     if (req.method !== "GET" && conf.readOnly) {
       return res.status(403).json({ error: "Read only" });
     }

@@ -147,11 +147,12 @@ export default function DashboardPage() {
       const now = new Date();
       const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
       const today = now.toISOString().split("T")[0];
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toISOString().split("T")[0];
 
       if (["super_admin", "director"].includes(r || "")) {
         const [total_clients, active_requirements, candidates_available, interviews_today, placements_this_month] = await Promise.all([
           count(supabase, "clients"), count(supabase, "requirements", { status: ["open", "in_progress"] }),
-          count(supabase, "candidates"), count(supabase, "interviews", null, "scheduled_at", today, today),
+          count(supabase, "candidates"), count(supabase, "interviews", null, "scheduled_at", today, tomorrow),
           count(supabase, "placements", null, "joining_date", monthStart, today),
         ]);
         Object.assign(result, { total_clients, active_requirements, candidates_available, interviews_today, placements_this_month });
@@ -160,7 +161,7 @@ export default function DashboardPage() {
       } else if (r === "hr_manager") {
         const [total_employees, open_requirements, pending_leaves, interviews_today, placements_this_month, active_placements, total_candidates] = await Promise.all([
           count(supabase, "employees"), count(supabase, "requirements", { status: ["open", "in_progress"] }),
-          count(supabase, "employee_leaves", { status: "pending" }), count(supabase, "interviews", null, "scheduled_at", today, today),
+          count(supabase, "employee_leaves", { status: "pending" }), count(supabase, "interviews", null, "scheduled_at", today, tomorrow),
           count(supabase, "placements", null, "joining_date", monthStart, today), count(supabase, "placements", { status: "active" }),
           count(supabase, "candidates"),
         ]);

@@ -425,19 +425,6 @@ create or replace trigger trg_deals_upd before update on deals
   for each row set new.updated_at = current_timestamp;
 
 -- ============================================================================
--- DASHBOARD VIEW
--- ============================================================================
-create or replace view dashboard_stats as
-select
-  (select count(*) from clients) as total_clients,
-  (select count(*) from requirements where status in ('open','in_progress')) as active_requirements,
-  (select count(*) from candidates) as candidates_available,
-  (select count(*) from interviews where date(scheduled_at) = current_date) as interviews_today,
-  (select count(*) from placements where joining_date >= date_format(current_date, '%Y-%m-01')) as placements_this_month,
-  (select coalesce(sum(total),0) from invoices where status = 'paid') as revenue_total,
-  (select coalesce(sum(total),0) from invoices where status in ('sent','overdue')) as pending_payments;
-
--- ============================================================================
 -- Branches + Departments (applied by branches-departments.sql; kept here for
 -- fresh installs). Idempotent: safe to run twice.
 -- ============================================================================

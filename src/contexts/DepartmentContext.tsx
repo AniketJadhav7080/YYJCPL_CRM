@@ -37,11 +37,9 @@ export function DepartmentProvider({ children }: { children: React.ReactNode }) 
     if (initialized.current) return;
     initialized.current = true;
     const stored = localStorage.getItem(STORAGE_KEY);
-    const found = DEPARTMENTS.find((d) => d.id === stored);
-    if (found) {
-      setDeptState(found.id);
-      setActiveDepartment(found.id);
-    }
+    const found = DEPARTMENTS.find((d) => d.id === stored) ?? DEPARTMENTS[0];
+    setDeptState(found.id);
+    setActiveDepartment(found.id);
   }, []);
 
   const setDept = (next: DepartmentId | null) => {

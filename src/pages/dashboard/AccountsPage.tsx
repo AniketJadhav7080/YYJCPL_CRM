@@ -66,7 +66,7 @@ export default function AccountsPage() {
       : { ...receiptForm, amount: parseFloat(receiptForm.amount) || 0, receipt_date: receiptForm.receipt_date || new Date().toISOString().split("T")[0] };
     const { error } = await supabase.from(table).insert([payload]);
     if (error) { setSubmittingSub(false); return; }
-    setSubmittingSub(false); setSubModal(false); setSubModalType(""); setInvoiceForm({ invoice_number: `INV-${Date.now()}`, amount: "", tax_amount: "0", client_id: "", status: "draft" }); setReceiptForm({ amount: "", receipt_date: "", method: "", reference: "" }); subModalType === "invoice" ? loadInvoices() : loadReceipts();
+    setSubmittingSub(false); setSubModal(false); setSubModalType(""); setInvoiceForm({ invoice_number: `INV-${Date.now()}`, amount: "", tax_amount: "0", client_id: "", status: "draft" }); setReceiptForm({ amount: "", receipt_date: "", method: "", reference: "" }); if (subModalType === "invoice") loadInvoices(); else loadReceipts();
   };
 
   const totalIncome = data.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);

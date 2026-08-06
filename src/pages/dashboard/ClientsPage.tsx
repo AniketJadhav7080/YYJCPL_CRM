@@ -1,9 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import DataTable, { type Column } from "../../components/DataTable";
 import Modal from "../../components/Modal";
 import { useCrud } from "../../lib/useCrud";
 import { fileUrl } from "../../lib/supabase/client";
-import { Eye, Plus, Phone, Mail, Calendar, FileText, Building2, Users, Shield, Upload } from "lucide-react";
+import { Plus, Phone, Calendar, FileText, Building2, Users, Upload } from "lucide-react";
 
 interface Client {
   id: string; company_name: string; industry: string | null; website: string | null;

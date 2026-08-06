@@ -75,7 +75,7 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
   }
 
   let body: any = null;
-  try { body = await res.json(); } catch {}
+  try { body = await res.json(); } catch { /* non-JSON response body */ }
 
   if (!res.ok) {
     const msg = body?.error || body?.message || `Request failed (${res.status})`;
@@ -266,7 +266,8 @@ class QueryBuilder {
         const idParam = this.filters.find((f) => f.startsWith("id="));
         if (!idParam) return { data: null, error: { message: "Missing id filter" } };
         const id = decodeURIComponent(idParam.split("=")[1]);
-        return request(`/api/${this.table}/${encodeURIComponent(id)}`, {
+        const deptParam = deptScoped(this.table) && activeDepartment ? `?department=${encodeURIComponent(activeDepartment)}` : "";
+        return request(`/api/${this.table}/${encodeURIComponent(id)}${deptParam}`, {
           method: "PATCH",
           body: JSON.stringify(this.payload),
         });
@@ -276,7 +277,8 @@ class QueryBuilder {
         const idParam = this.filters.find((f) => f.startsWith("id="));
         if (!idParam) return { data: null, error: { message: "Missing id filter" } };
         const id = decodeURIComponent(idParam.split("=")[1]);
-        return request(`/api/${this.table}/${encodeURIComponent(id)}`, { method: "DELETE" });
+        const deptParam = deptScoped(this.table) && activeDepartment ? `?department=${encodeURIComponent(activeDepartment)}` : "";
+        return request(`/api/${this.table}/${encodeURIComponent(id)}${deptParam}`, { method: "DELETE" });
       }
 
       return { data: null, error: { message: "Unknown operation" } };

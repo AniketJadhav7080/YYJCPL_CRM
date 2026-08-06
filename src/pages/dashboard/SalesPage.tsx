@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import DataTable, { type Column } from "../../components/DataTable";
 import Modal from "../../components/Modal";
 import { useCrud } from "../../lib/useCrud";

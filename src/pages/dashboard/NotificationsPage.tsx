@@ -33,7 +33,7 @@ export default function NotificationsPage() {
     setFormError(null);
     setSubmitting(true);
     const payload = { user_id: form.user_id || null, channel: form.channel, type: form.type || null, title: form.title, message: form.message, status: "pending" };
-    const { data: inserted, error } = await supabase.from("notifications").insert([payload]).select("id").single();
+    const { error } = await supabase.from("notifications").insert([payload]).select("id").single();
     if (error) { setFormError(error.message); setSubmitting(false); return; }
     setSubmitting(false);
     setModalOpen(false);
