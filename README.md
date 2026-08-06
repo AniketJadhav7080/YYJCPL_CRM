@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# YYJCPL CRM
 
-## Getting Started
+Internal CRM admin panel for YYJCPL. React (Vite) frontend with a Supabase-style client shim, backed by an Express API + MySQL (XAMPP MariaDB / Hostinger compatible).
 
-First, run the development server:
+## Structure
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+src/                 React SPA (Vite + TypeScript + Tailwind)
+  lib/supabase/      Supabase-compatible client shim -> Express API
+  pages/dashboard/   Module pages (Clients, Candidates, HRMS, Sales, Accounts, ...)
+server/              Express 5 API
+  src/routes/        auth, crud (generic per-table), upload
+  src/config.js      TABLES / roles / department scoping
+mysql/               schema.sql (base) + branches-departments.sql (run after)
+dist/                Production build, served by the Express server
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Setup
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Import `mysql/schema.sql`, then `mysql/branches-departments.sql` into a MySQL database.
+2. Create `server/.env` (see `.env.example`):
+   - `PORT=3000`, `DB_*` credentials, `JWT_SECRET`, `UPLOAD_DIR=uploads`, `CORS_ORIGIN=http://localhost:5173`
+3. Install and run:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install            # frontend deps
+npm install --prefix server
 
-## Learn More
+npm run dev            # Vite dev server on :5173 (proxies /api -> :3000)
+npm --prefix server run dev   # or: node server/src/index.js
+```
 
-To learn more about Next.js, take a look at the following resources:
+4. Production: `npm run build` produces `dist/` which the Express server serves alongside the API on `:3000`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Scripts
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- `npm run build` — TypeScript check + Vite production build
+- `npm run lint` — ESLint (flat config, `eslint.config.mjs`)
+- `npm run dev` — Vite dev server
 
-## Deploy on Vercel
+## Notes
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `VITE_API_URL` (frontend `.env`) can stay empty: the API and SPA share one origin in production, and dev uses the Vite proxy.
+- Department-scoped tables are filtered by `department` (active department in the sidebar) plus the user's `branch_id`.
+- File uploads are stored on disk under `UPLOAD_DIR`; downloads require the JWT as `?token=`.
