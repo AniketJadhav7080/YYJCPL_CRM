@@ -1,41 +1,62 @@
-"use client";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { supabase, getActiveDepartment } from "@/lib/supabase/client";
 
-import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+const cache = new Map<string, { data: any[]; ts: number }>();
+const CACHE_TTL = 300_000;
+const PAGE_SIZE = 1000;
 
 export function useCrud<T extends Record<string, any>>(
   table: string,
   searchFields: string[],
   orderBy = { column: "created_at", ascending: false as boolean }
 ) {
-  const [data, setData] = useState<T[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = `${table}|${getActiveDepartment() ?? ""}`;
+  const cached = cache.get(cacheKey);
+  const hasCached = !!(cached && Date.now() - cached.ts < CACHE_TTL);
+  const initData = (hasCached ? cached!.data : []) as T[];
+  const [data, setData] = useState<T[]>(initData);
+  const [loading, setLoading] = useState(!hasCached);
   const [searchQuery, setSearchQuery] = useState("");
-  const supabase = createClient();
+
+  const fieldsKey = searchFields.join(",");
+  const fieldsRef = useRef(fieldsKey);
+  fieldsRef.current = fieldsKey;
 
   const fetch = useCallback(async (search?: string) => {
     setLoading(true);
-    let query = supabase.from(table).select("*").order(orderBy.column, { ascending: orderBy.ascending });
-    if (search && searchFields.length > 0) {
-      const conditions = searchFields.map((f) => `${f}.ilike.%${search}%`).join(",");
-      query = query.or(conditions);
-    }
-    const { data: d } = await query;
-    if (d) setData(d as T[]);
+    try {
+      const t = table;
+      let query = supabase.from(t).select("*").order(orderBy.column, { ascending: orderBy.ascending }).limit(PAGE_SIZE);
+      if (search && searchFields.length > 0) {
+        const conditions = searchFields.map((f) => `${f}.ilike.%${search}%`).join(",");
+        query = query.or(conditions);
+      }
+      const { data: d } = await query;
+      if (d) {
+        cache.set(cacheKey, { data: d, ts: Date.now() });
+        setData(d as T[]);
+      }
+    } catch {}
     setLoading(false);
-  }, [table, searchFields.join(","), orderBy.column, orderBy.ascending]);
+  }, [table, fieldsKey, orderBy.column, orderBy.ascending, cacheKey]);
 
-  useEffect(() => { fetch() }, []);
+  useEffect(() => {
+    if (!hasCached) { fetch().catch(() => {}); }
+  }, []);
 
   const search = (q: string) => {
     setSearchQuery(q);
-    fetch(q);
+    fetch(q).catch(() => {});
   };
 
   const remove = async (id: string) => {
     if (!confirm("Are you sure you want to delete this record?")) return false;
     const { error } = await supabase.from(table).delete().eq("id", id);
-    if (!error) { fetch(searchQuery); return true; }
+    if (!error) {
+      cache.delete(cacheKey);
+      await fetch(searchQuery);
+      return true;
+    }
     return false;
   };
 

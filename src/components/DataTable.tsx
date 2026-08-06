@@ -1,5 +1,3 @@
-"use client";
-
 import { Search, Plus, Pencil, Trash2, Eye } from "lucide-react";
 
 export interface Column<T> {

@@ -68,35 +68,27 @@ export const ROLE_PERMISSIONS: Record<UserRole, ModuleKey[]> = {
     "documents",
     "notifications",
   ],
+  it_team: [
+    "dashboard",
+    "documents",
+    "notifications",
+  ],
+  personal_assistant: [
+    "dashboard",
+    "clients",
+    "candidates",
+    "requirements",
+    "pipeline",
+    "documents",
+    "notifications",
+  ],
+  operational_executive: [
+    "dashboard",
+    "clients",
+    "staffing",
+    "franchise",
+    "hrms",
+    "documents",
+    "notifications",
+  ],
 };
-
-export function canAccess(role: UserRole | null | undefined, module: ModuleKey): boolean {
-  if (!role) return false;
-  return ROLE_PERMISSIONS[role]?.includes(module) ?? false;
-}
-
-const MODULE_PATH_MAP: Record<string, ModuleKey> = {
-  "/dashboard": "dashboard",
-  "/dashboard/clients": "clients",
-  "/dashboard/candidates": "candidates",
-  "/dashboard/requirements": "requirements",
-  "/dashboard/pipeline": "pipeline",
-  "/dashboard/staffing": "staffing",
-  "/dashboard/franchise": "franchise",
-  "/dashboard/hrms": "hrms",
-  "/dashboard/sales": "sales",
-  "/dashboard/accounts": "accounts",
-  "/dashboard/documents": "documents",
-  "/dashboard/reports": "reports",
-  "/dashboard/notifications": "notifications",
-  "/dashboard/users": "users",
-};
-
-export function moduleFromPath(pathname: string): ModuleKey | null {
-  for (const [path, key] of Object.entries(MODULE_PATH_MAP)) {
-    if (pathname === path || pathname.startsWith(path + "/")) {
-      return key;
-    }
-  }
-  return null;
-}

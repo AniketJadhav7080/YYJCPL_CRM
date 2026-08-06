@@ -6,7 +6,10 @@ export type UserRole =
   | "sales_executive"
   | "franchise_owner"
   | "accountant"
-  | "client";
+  | "client"
+  | "it_team"
+  | "personal_assistant"
+  | "operational_executive";
 
 export const USER_ROLES: { value: UserRole; label: string }[] = [
   { value: "super_admin", label: "Super Admin" },
@@ -17,6 +20,9 @@ export const USER_ROLES: { value: UserRole; label: string }[] = [
   { value: "franchise_owner", label: "Franchise Owner" },
   { value: "accountant", label: "Accountant" },
   { value: "client", label: "Client" },
+  { value: "it_team", label: "IT Team" },
+  { value: "personal_assistant", label: "Personal Assistance" },
+  { value: "operational_executive", label: "Operational Executive" },
 ];
 
 export interface Profile {
