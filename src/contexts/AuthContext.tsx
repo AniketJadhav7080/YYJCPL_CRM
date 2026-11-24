@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { supabase, type User } from "../lib/supabase/client";
+import { supabase, readStoredSession, type User } from "../lib/supabase/client";
 
 interface AuthContextType {
   user: User | null;
@@ -40,7 +40,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       applyUser(session?.user ?? null);
     });
 
-    return () => { cancelled = true; subData?.subscription?.unsubscribe(); };
+    // Cross-tab sync: if another tab logs in/out (shared PC), or one tab's
+    // session is purged, every open tab must reflect the CURRENT stored
+    // session — otherwise a tab can display "Owner" while sending a
+    // different/expired token, and every privileged action fails until reload.
+    const onStorage = (e: StorageEvent) => {
+      if (cancelled) return;
+      if (e.key === "yyjcpl_token" || e.key === "yyjcpl_user") {
+        applyUser(readStoredSession().user);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+
+    return () => { cancelled = true; subData?.subscription?.unsubscribe(); window.removeEventListener("storage", onStorage); };
   }, []);
 
   const signOut = async () => {

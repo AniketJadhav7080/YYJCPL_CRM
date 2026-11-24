@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
+import { useLocation } from "react-router-dom";
 import DataTable, { type Column } from "../../components/DataTable";
 import Modal from "../../components/Modal";
+import Panel from "../../components/Panel";
 import { useCrud } from "../../lib/useCrud";
 import { Calendar, FileText, Plus } from "lucide-react";
 
@@ -21,6 +23,7 @@ const columns: Column<any>[] = [
 const defaultForm = { candidate_id: "", client_id: "", designation: "", joining_date: "", contract_start: "", contract_end: "", monthly_salary: "", billing_rate: "", status: "active" as const };
 
 export default function StaffingPage() {
+  const { pathname } = useLocation();
   const { data, loading, searchQuery, search, fetch, remove, supabase } = useCrud<Placement>("placements", ["designation", "status"]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Placement | null>(null);
@@ -41,7 +44,7 @@ export default function StaffingPage() {
   useEffect(() => {
     supabase.from("candidates").select("id, full_name").then(({ data: d }) => { if (d) setCandidates(d); }, () => {});
     supabase.from("clients").select("id, company_name").then(({ data: d }) => { if (d) setClients(d); }, () => {});
-  }, []);
+  }, [pathname]);
 
   const [activeTab, setActiveTab] = useState("placements");
   const [attendance, setAttendance] = useState<any[]>([]);
@@ -49,6 +52,7 @@ export default function StaffingPage() {
   const [subModal, setSubModal] = useState(false);
   const [subModalType, setSubModalType] = useState("");
   const [subForm, setSubForm] = useState<any>({});
+  const [subFormError, setSubFormError] = useState<string | null>(null);
   const [submittingSub, setSubmittingSub] = useState(false);
 
   const openAdd = () => { setEditing(null); setForm(defaultForm); setModalOpen(true); };
@@ -66,31 +70,43 @@ export default function StaffingPage() {
 
   const loadTab = async (tab: string) => {
     setActiveTab(tab);
-    if (tab === "attendance") { const { data: d } = await supabase.from("staff_attendance").select("*").order("attendance_date", { ascending: false }).limit(50); if (d) setAttendance(d); }
-    if (tab === "invoices") { const { data: d } = await supabase.from("invoices").select("*").order("created_at", { ascending: false }); if (d) setInvoices(d); }
+    try {
+      if (tab === "attendance") { const { data: d } = await supabase.from("staff_attendance").select("*").order("attendance_date", { ascending: false }).limit(50); if (d) setAttendance(d); }
+      if (tab === "invoices") { const { data: d } = await supabase.from("invoices").select("*").order("created_at", { ascending: false }); if (d) setInvoices(d); }
+    } catch (err) { console.error("Failed to load tab:", err); }
   };
 
   const handleSubSubmit = async (e: React.FormEvent) => {
-    e.preventDefault(); setSubmittingSub(true);
+    e.preventDefault(); setSubmittingSub(true); setSubFormError(null);
     const table = subModalType === "attendance" ? "staff_attendance" : "invoices";
-    const { error } = await supabase.from(table).insert([subForm]);
-    if (error) { console.error(error.message); setSubmittingSub(false); return; }
-    setSubmittingSub(false); setSubModal(false); setSubForm({}); loadTab(subModalType);
+    let payload: any = { ...subForm };
+    if (table === "invoices") {
+      if (!payload.client_id) { setSubFormError("Please select a client"); setSubmittingSub(false); return; }
+      const amount = parseFloat(payload.amount);
+      if (isNaN(amount)) { setSubFormError("Please enter a valid amount"); setSubmittingSub(false); return; }
+      payload = { ...payload, amount, tax_amount: 0, total: amount };
+    } else {
+      if (!payload.placement_id) { setSubFormError("Please select a placement"); setSubmittingSub(false); return; }
+    }
+    const { error } = await supabase.from(table).insert([payload]);
+    if (error) { setSubFormError(error.message); setSubmittingSub(false); return; }
+    setSubmittingSub(false); setSubModal(false); setSubForm({}); setSubFormError(null); loadTab(subModalType);
   };
 
   return (
     <div>
-      <div className="flex gap-3 mb-6">
-        <button onClick={() => setActiveTab("placements")} className={`px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "placements" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}>Placements</button>
-        <button onClick={() => loadTab("attendance")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "attendance" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}><Calendar size={15} /> Attendance</button>
-        <button onClick={() => loadTab("invoices")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "invoices" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}><FileText size={15} /> Invoices</button>
+      <div className="flex items-center justify-between mb-6">
+        <div className="flex gap-3">
+          <button onClick={() => setActiveTab("placements")} className={`px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "placements" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}>Placements</button>
+          <button onClick={() => loadTab("attendance")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "attendance" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}><Calendar size={15} /> Attendance</button>
+          <button onClick={() => loadTab("invoices")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "invoices" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}><FileText size={15} /> Invoices</button>
+        </div>
       </div>
       {activeTab === "attendance" && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm mb-6">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-            <h2 className="font-semibold text-slate-900">Staff Attendance</h2>
-            <button onClick={() => { setSubModal(true); setSubModalType("attendance"); setSubForm({ placement_id: "", attendance_date: new Date().toISOString().split("T")[0], status: "present" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> Mark</button>
-          </div>
+        <Panel
+          title="Staff Attendance"
+          action={<button onClick={() => { setSubModal(true); setSubModalType("attendance"); setSubForm({ placement_id: "", attendance_date: new Date().toISOString().split("T")[0], status: "present" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> Mark</button>}
+        >
           {attendance.length === 0 ? <p className="text-sm text-slate-500 text-center py-8">No records.</p> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -107,14 +123,13 @@ export default function StaffingPage() {
               </table>
             </div>
           )}
-        </div>
+        </Panel>
       )}
       {activeTab === "invoices" && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm mb-6">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-            <h2 className="font-semibold text-slate-900">Invoices</h2>
-            <button onClick={() => { setSubModal(true); setSubModalType("invoices"); setSubForm({ client_id: "", invoice_number: `INV-${Date.now()}`, placement_id: "", amount: "", status: "draft" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> New Invoice</button>
-          </div>
+        <Panel
+          title="Invoices"
+          action={<button onClick={() => { setSubModal(true); setSubModalType("invoices"); setSubForm({ client_id: "", invoice_number: `INV-${Date.now()}`, placement_id: "", amount: "", status: "draft" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> New Invoice</button>}
+        >
           {invoices.length === 0 ? <p className="text-sm text-slate-500 text-center py-8">No invoices.</p> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -123,7 +138,7 @@ export default function StaffingPage() {
                   <tr key={inv.id} className="border-b border-slate-50 hover:bg-slate-50">
                     <td className="px-4 py-3 font-medium">{inv.invoice_number}</td>
                     <td className="px-4 py-3">{inv.placement_id?.slice(0, 8) || "—"}</td>
-                    <td className="px-4 py-3 font-semibold">₹{Number(inv.amount || inv.total).toLocaleString("en-IN")}</td>
+                    <td className="px-4 py-3 font-semibold">₹{(Number(inv.amount ?? inv.total) || 0).toLocaleString("en-IN")}</td>
                     <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-medium ${inv.status === "paid" ? "bg-green-100 text-green-700" : inv.status === "overdue" ? "bg-red-100 text-red-700" : "bg-yellow-100 text-yellow-700"}`}>{inv.status}</span></td>
                     <td className="px-4 py-3">{new Date(inv.invoice_date || inv.created_at).toLocaleDateString()}</td>
                   </tr>
@@ -131,9 +146,14 @@ export default function StaffingPage() {
               </table>
             </div>
           )}
-        </div>
+        </Panel>
       )}
       {activeTab === "placements" && <DataTable title="Staffing Management" columns={columns} data={resolvedData} loading={loading} onAdd={openAdd} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by designation, status..." onEdit={openEdit} onDelete={handleDelete} />}
+      <div className="flex items-center justify-between mt-10 px-4">
+        <img src="/logo.png" alt="YYJCPL" className="h-28 w-auto" />
+        <img src="/logo_2.png" alt="IT Solutions" className="h-28 w-auto" />
+        <img src="/logo_3.png" alt="Job Searchers" className="h-28 w-auto" />
+      </div>
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? "Edit Placement" : "Add Placement"}>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
@@ -154,8 +174,9 @@ export default function StaffingPage() {
           </div>
         </form>
       </Modal>
-      <Modal open={subModal} onClose={() => { setSubModal(false); setSubForm({}); }} title={`Add ${subModalType}`}>
+      <Modal open={subModal} onClose={() => { setSubModal(false); setSubForm({}); setSubFormError(null); }} title={`Add ${subModalType}`}>
         <form onSubmit={handleSubSubmit} className="space-y-4">
+          {subFormError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{subFormError}</div>}
           {subModalType === "attendance" && (
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Placement *</label><select required value={subForm.placement_id || ""} onChange={(e) => setSubForm({ ...subForm, placement_id: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"><option value="">Select Placement</option>{data.map((p: any) => <option key={p.id} value={p.id}>{p.designation || p.id.slice(0, 8)}</option>)}</select></div>

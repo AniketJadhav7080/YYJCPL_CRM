@@ -12,7 +12,7 @@ export type UserRole =
   | "operational_executive";
 
 export const USER_ROLES: { value: UserRole; label: string }[] = [
-  { value: "super_admin", label: "Super Admin" },
+  { value: "super_admin", label: "Owner" },
   { value: "director", label: "Director" },
   { value: "hr_manager", label: "HR Manager" },
   { value: "recruiter", label: "Recruiter" },

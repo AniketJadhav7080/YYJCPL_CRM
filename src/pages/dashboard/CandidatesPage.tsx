@@ -43,8 +43,16 @@ export default function CandidatesPage() {
   const handleDelete = async (item: Candidate) => { await remove(item.id); };
 
   return (
-    <>
-      <DataTable title="Candidate Management" columns={columns} data={data} loading={loading} onAdd={openAdd} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by name, email, skills, location..." onEdit={openEdit} onDelete={handleDelete} />
+    <div>
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-slate-900">Candidate Management</h1>
+      </div>
+      <DataTable title="" columns={columns} data={data} loading={loading} onAdd={openAdd} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by name, email, skills, location..." onEdit={openEdit} onDelete={handleDelete} />
+      <div className="flex items-center justify-between mt-10 px-4">
+        <img src="/logo.png" alt="YYJCPL" className="h-28 w-auto" />
+        <img src="/logo_2.png" alt="IT Solutions" className="h-28 w-auto" />
+        <img src="/logo_3.png" alt="Job Searchers" className="h-28 w-auto" />
+      </div>
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? "Edit Candidate" : "Add Candidate"}>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
@@ -67,6 +75,6 @@ export default function CandidatesPage() {
           </div>
         </form>
       </Modal>
-    </>
+    </div>
   );
 }

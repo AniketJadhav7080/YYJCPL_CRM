@@ -8,6 +8,15 @@ interface Counts {
   placements_this_month: number; revenue_total: number; pending_payments: number;
 }
 
+const GRADIENT: Record<string, string> = {
+  "bg-blue-500": "from-blue-500 to-indigo-600",
+  "bg-indigo-500": "from-indigo-500 to-blue-600",
+  "bg-purple-500": "from-purple-500 to-fuchsia-500",
+  "bg-teal-500": "from-teal-500 to-emerald-500",
+  "bg-emerald-500": "from-emerald-500 to-green-600",
+  "bg-orange-500": "from-orange-500 to-amber-500",
+};
+
 export default function ReportsPage() {
   const { role } = useAuth();
   const [counts, setCounts] = useState<Counts | null>(null);
@@ -27,10 +36,38 @@ export default function ReportsPage() {
   useEffect(() => {
     const empty = { data: null };
     const emptyCount = { count: null };
-    const statsPromise = supabase.from("dashboard_stats").select("*").single();
+
+    const isGlobal = role === "super_admin" || role === "director";
+    const statsPromise = isGlobal
+      ? (async () => {
+          const monthStart = new Date(); monthStart.setDate(1);
+          const ms = monthStart.toISOString().split("T")[0];
+          const today = new Date().toISOString().split("T")[0];
+          const [clients, reqs, placements, revenue, pending] = await Promise.all([
+            supabase.from("clients").select("*", { count: "exact", head: true }),
+            supabase.from("requirements").select("*", { count: "exact", head: true }).in("status", ["open", "in_progress"]),
+            supabase.from("placements").select("*", { count: "exact", head: true }).gte("joining_date", ms).lte("joining_date", today),
+            supabase.from("invoices").select("total").eq("status", "paid"),
+            supabase.from("invoices").select("total").in("status", ["sent", "overdue"]),
+          ]);
+          const sum = (rows: any[]) => (rows || []).reduce((a: number, r: any) => a + (Number(r.total) || 0), 0);
+          return { data: { total_clients: clients.count ?? 0, active_requirements: reqs.count ?? 0, candidates_available: 0, placements_this_month: placements.count ?? 0, revenue_total: sum(revenue.data), pending_payments: sum(pending.data) } };
+        })()
+      : supabase.from("dashboard_stats").select("*").single();
+
     const placementsPromise = canReadPlacements ? supabase.from("placements").select("created_at, candidate_id").gte("created_at", new Date(Date.now() - 90 * 86400000).toISOString()) : Promise.resolve(empty);
     const candidatesPromise = canReadCandidates ? supabase.from("candidates").select("created_at").gte("created_at", new Date(Date.now() - 7 * 86400000).toISOString()) : Promise.resolve(empty);
-    const recruiterPromise = canReadProfiles ? supabase.from("profiles").select("id, full_name").eq("role", "recruiter") : Promise.resolve(empty);
+    const recruiterPromise = canReadProfiles
+      ? supabase.from("profiles").select("id, full_name").eq("role", "recruiter").then(async ({ data: profiles }) => {
+          if (!profiles) return { data: [] };
+          const { data: reqs } = await supabase.from("requirements").select("assigned_recruiter_id").in("status", ["open", "in_progress"]);
+          const counts = new Map<string, number>();
+          (reqs || []).forEach((r: any) => {
+            if (r.assigned_recruiter_id) counts.set(r.assigned_recruiter_id, (counts.get(r.assigned_recruiter_id) || 0) + 1);
+          });
+          return { data: profiles.map((p: { id: string; full_name: string }) => ({ ...p, placement_count: counts.get(p.id) ?? 0 })) };
+        })
+      : Promise.resolve(empty);
     const franchisePromise = canReadFranchise ? supabase.from("franchises").select("id", { count: "exact", head: true }) : Promise.resolve(emptyCount);
     const leadPromise = canReadFranchise ? supabase.from("franchise_leads").select("id", { count: "exact", head: true }) : Promise.resolve(emptyCount);
 
@@ -77,7 +114,7 @@ export default function ReportsPage() {
         <p className="text-sm text-slate-500">Recruiter performance is available to admin users only.</p>
       ) : recruiters.length > 0 ? (
         <div className="text-sm space-y-2">{recruiters.slice(0, 5).map((r: any, i: number) => (
-          <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0"><span className="text-slate-700">{r.full_name}</span><span className="text-xs text-slate-400">{i + 1} placements</span></div>
+          <div key={i} className="flex items-center justify-between py-1.5 border-b border-slate-100 last:border-0"><span className="text-slate-700">{r.full_name}</span><span className="text-xs text-slate-400">{r.placement_count ?? 0} active requirements</span></div>
         ))}</div>
       ) : <p className="text-sm text-slate-500">No recruiters found.</p>,
     },
@@ -136,11 +173,12 @@ export default function ReportsPage() {
       </div>
       <div className="grid lg:grid-cols-2 gap-6">
         {reportSections.map((section) => (
-          <div key={section.title} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className={`${section.color} px-5 py-3 flex items-center justify-between`}>
+          <div key={section.title} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:shadow-lg transition-shadow duration-300">
+            <div className={`h-1 bg-gradient-to-r ${GRADIENT[section.color] || "from-blue-500 to-indigo-600"}`} />
+            <div className="px-5 py-4 flex items-center justify-between border-b border-slate-200">
               <div className="flex items-center gap-3">
-                <section.icon size={18} className="text-white" />
-                <h2 className="font-semibold text-white text-sm">{section.title}</h2>
+                <section.icon size={18} className={section.color.replace("bg-", "text-")} />
+                <h2 className="font-semibold text-slate-900 text-sm">{section.title}</h2>
               </div>
             </div>
             <div className="p-5">{section.content}</div>

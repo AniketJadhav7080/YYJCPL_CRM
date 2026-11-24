@@ -1,9 +1,11 @@
 import { query } from "./db.js";
 
 const columnCache = new Map();
+const CACHE_TTL = 300_000;
 
 export async function getColumns(table) {
-  if (columnCache.has(table)) return columnCache.get(table);
+  const cached = columnCache.get(table);
+  if (cached && Date.now() - cached.ts < CACHE_TTL) return cached.cols;
   const rows = await query(
     `select column_name, data_type, is_nullable, column_default
      from information_schema.columns
@@ -12,7 +14,7 @@ export async function getColumns(table) {
     [table]
   );
   const cols = rows.map((r) => r.COLUMN_NAME || r.column_name);
-  columnCache.set(table, cols);
+  columnCache.set(table, { cols, ts: Date.now() });
   return cols;
 }
 

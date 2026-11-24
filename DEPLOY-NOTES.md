@@ -1,0 +1,172 @@
+# YYJCPL CRM — DevOps Handover Notes
+
+> **READ FIRST — most important points**
+> 1. Extract this ZIP **at the project root** so it overwrites `app.js`, `dist/`, `server/`, `mysql/` **directly**. Do **NOT** extract into a subfolder (e.g. `crm-app-new/yyjcpl-crm-mysql/`) — that silently deploys nothing.
+> 2. The ZIP uses Linux-safe forward-slash paths. Extract with `unzip`, not a Windows-style tool.
+> 3. The ZIP does **NOT** contain a `.env`. Your existing production `.env` must stay untouched.
+> 4. After extracting, you **must** run `pm2 restart crm-api`. Without it the old code stays in memory.
+
+## 1. What changed in this build
+
+### Advanced Attendance module (new)
+- **Employee self-service:** Check In / Check Out / Break, today's status, own monthly summary, leave balance, attendance history, and missed-punch correction requests.
+- **HR / Owner attendance console:**
+  - **Live Board** – who is in office, on break, checked out, on leave, or not marked (auto-refreshes every 30s). It also has a **Missing check-out** tile and a per-row badge for anyone who punched in but has no check-out after office hours.
+  - **Day Register** – every active employee for a date, with synthesized Leave / Weekly-off / Holiday / Absent statuses even when no row exists. It has employee search, department filter, status filter (present / absent / leave / holiday / off / late / early / missing check-out), a filtered count, and an **Exception** column.
+  - **Manual / bulk marking** – mark Present/Absent/Holiday for one employee or all active employees across a date range. Leave is recorded only through the Leaves module so balances and auditing stay correct.
+  - **Monthly summary & close** – present / paid leave / LWP / absent / late / early / payable days, **attendance %**, **missing check-out days**, and automatic **pattern flags** (`Frequent late arrival` at 3+ late, `Frequent early departure` at 3+ early, `N missing check-out(s)`); close (lock) a month and reopen with a mandatory audited reason.
+  - **Corrections queue** – Team Leader → HR approval; final approval writes the corrected times into attendance.
+- **Leaves:** 12 Medical + 12 Casual per financial year (April–March, resets 1 April, no carry-forward). Approval chain is **Team Leader → HR**; if the employee has no team leader it goes straight to HR. Final HR approval deducts the balance and writes a ledger entry. Leave requests cannot be cancelled from Leave Records; HR uses **Reject** in the approval queue instead.
+- **Holidays:** HR-managed calendar (add/delete). Weekly offs are configured in Settings (Sat + Sun by default; Saturday can be made working later).
+- **Reports:** Daily register, monthly summary, department comparison, late/early, leave & LWP, **missing check-outs**, audit log. Each report exports to **CSV** and **Excel** and prints. Missing check-outs only flags a punched-in day after office hours on the current day, or for any earlier date, so people still working are not flagged.
+- **Dashboard analytics (HR / Owner / Director):** the HR dashboard now shows **Late Today**, **Early Departures**, **Pending Actions** (pending leaves + corrections + missing check-outs), and **Attendance This Month** cards alongside Present/Absent/Leave; the late and early cards open an employee drill-down. A **Monthly Analytics** panel shows attendance %, present/paid-leave/LWP/late/missing check-out totals and a per-department table, and a **Headcount** panel shows total/active/inactive plus department breakdown. Total Employees shows active/inactive in its subtitle.
+- **Payroll (manual):** payroll amounts are entered by HR/Accounts in **HRMS → Payroll** using Add/Edit per employee. Attendance days (present / paid leave / LWP / payable) are shown for reference only and are **never** used to calculate or deduct salary automatically. The table shows attendance %, missing check-outs and pattern flags, and can be exported to **CSV** or **Excel** for payroll. The old automatic draft generation is no longer exposed in the UI; any generation endpoint call now creates rows with zero amounts. A future update can add attendance-days-based generation.
+- **Audit trail** for settings changes, manual marks, corrections, leave approvals, month close/reopen, report exports, and manual payroll create/update. The Audit tab shows **who did it**, filters by user as well as module/action, and shows a readable **Details** sentence (leave dates/type, correction times, month close/reopen, payroll month/amount) instead of raw record UUIDs. The Reports → **Audit log** uses the same human-readable columns (Date, User, Module, Action, Details, Reason) and no technical IDs. The action filter only lists actions relevant to the selected module and hides break start/end noise.
+- **Notification Center:** in-app alerts are marked **Sent** immediately. HR/admin alerts are stored as one shared row, so the same event no longer appears three times. Leave and correction messages include the employee's name, leave type, and readable dates so HR/admin can tell whose event it was.
+- **Automatic attendance alerts:** when HR opens the dashboard / live board / register after office hours on a working day, if anyone has no attendance marked or has not checked out, HR gets one in-app alert naming the employees. The same title is not repeated within 20 hours, so the Notification Center stays readable. (There is no cron/scheduler in this build; alerts are generated when HR loads those screens.)
+- Management/ownership roles (Owner, Director, Franchise Owner) do not see the **My Attendance** tab; HR and staff still do.
+- **Departments** now use the company organisation list everywhere (sidebar switcher, Create User, Change Role, Employees): Management & Ownership, Human Resources (HR), Sales & Marketing, Finance & Accounts, IT, Operations & Administration, External Entity. Personal Assistance and Operational Executive both belong to **Operations & Administration**. Legacy `it_services` / `staffing` / `consulting` values are migrated to the new ids by `mysql/attendance-advanced.sql`.
+- **Policy enforced:** single 10:00–19:00 shift with a 5-minute grace period; **no half-day and no overtime**. Legacy `half_day` rows are converted to `absent`.
+- Team Leader is an optional field on the employee record (`employees.team_leader_id`); it does not create a new login role.
+- **Attendance and leave writes are API-only.** Generic table writes to `employee_attendance` and `employee_leaves` are disabled, so punch rules, approvals, balances, month locks and audit logging cannot be bypassed. All attendance/leave changes must go through `/api/attendance/*`.
+
+### Frontend (`src/` → built into `dist/`)
+- **Client form/list:** added Services, Coordinator Name, Coordinator Contact, Assign Person.
+- **Requirement form/list:** added Ticket No., Opening Date, Services, Additional Service, Assign Person.
+- **Role visibility**
+  - Requirements module now available to: `sales_executive`, `operational_executive`, `franchise_owner` (plus existing owner/director/HR/recruiter).
+  - Requirements module removed from `personal_assistant`.
+  - Clients module removed from `personal_assistant` sidebar/routes.
+  - Fixed duplicate "Franchise Owner" option: role `director` is now labelled **Director**.
+- **Caching:** list and dashboard caches are keyed per logged-in user, so switching accounts never shows another user's data.
+- **Documents:** each document is linked to an employee (`documents.employee_id`). Staff see only documents attached to their own employee record (plus any older files they uploaded). HR/admin see every employee's documents, can filter by employee, and can assign an existing unassigned document to the correct employee. Uploads by staff are automatically attached to their own employee record.
+- **Attendance:** employee names/photos resolve for every row (no raw UUIDs like `873163d8`).
+- **Header photo:** refreshed from the API on load, so photos updated after login appear without re-login.
+
+### Backend (`server/src/`)
+- `server/src/config.js`
+  - Role tables for `clients` and `requirements` updated to match the visibility above.
+  - New `GLOBAL_VIEW_ROLES` + `GLOBAL_VIEW_TABLES`: sales, operational executive and franchise owner read **all** clients/requirements across branches and departments (same visibility as Owner/HR).
+  - PA keeps read-only on `requirements` (Pipeline needs requirement titles) but cannot add/edit/delete.
+- `server/src/routes/crud.js`
+  - Branch/department scoping bypass for those global-view roles on `clients` and `requirements`.
+  - Global-view roles can create rows without a pre-selected department (defaults like Owner).
+  - `documents`: linked to the employee record (`employee_id`). Non-admin staff are scoped to their own employee's documents (plus legacy files they uploaded) on list, view, edit and delete; uploads are stamped with the signed-in user and their own employee id. HR/admin can assign documents to any employee and see all of them.
+  - `notifications`: HR sees all notification rows (they are user-targeted, not branch-scoped). In-app notifications are stored as `sent` immediately.
+  - `employees`: any signed-in staff member can **read** all employee rows (needed for attendance names/photos and header avatars). Writes still require Owner/Director/HR.
+
+No permission data lives in the DB — all access rules are in `server/src/config.js`, so deploying the code is enough for permissions.
+
+## 2. Database change (run once)
+
+Run **both** files below against the production DB, in this order. Both are idempotent and safe to re-run. **Do NOT run `mysql/schema.sql`** — it is reference only and would recreate/drop tables on a live DB.
+
+### 2a. Attendance module — `mysql/attendance-advanced.sql`
+
+Additive only (no database is created). Adds:
+
+| Object | Purpose |
+|---|---|
+| `attendance_settings` | Single policy row (10:00–19:00, 5-min grace, weekly off `0,6`, 12/12 leave, FY April, monthly lock) |
+| `holidays` | HR-managed holiday calendar |
+| `leave_balances`, `leave_ledger` | Per-financial-year balances and every deduction |
+| `attendance_corrections` | Missed-punch requests + Team Leader/HR review fields |
+| `attendance_periods` | Monthly close / reopen state |
+| `audit_logs` | Attendance audit trail |
+| `employees.team_leader_id` | Optional approver per employee |
+| `employee_attendance` | `punch_in_at`, `punch_out_at`, `break_started_at`, `break_minutes`, `worked_minutes`, `late_minutes`, `early_minutes`, `source`, `locked`, `created_by` |
+| `employee_leaves` | `days`, `leave_year`, `team_leader_id`, `team_leader_status`, `team_leader_reviewed_by`, `hr_reviewed_by`, `reviewed_at` |
+| `payroll` | `present_days`, `leave_days`, `lwp_days`, `payable_days`, `attendance_summary` |
+| `documents` | `employee_id` (per-employee document ownership) |
+
+It also adds lookup indexes (`employees.team_leader_id`, leave/correction team-leader queues, `employee_attendance.attendance_date`, `documents.employee_id`), converts any legacy `status = 'half_day'` attendance rows to `absent`, and normalises legacy leave statuses/types (`accepted` → `approved`, `half_day` → `casual`). Existing `in_app` notifications left as `pending` are marked `sent`. Existing documents are linked to employees from the uploader or from the document title where it matches the employee name. The script is idempotent, so re-running it on an existing install is safe and is required to pick up the new indexes/normalisation.
+
+The same script also migrates the old business-vertical departments (`it_services`, `staffing`, `consulting`) to the organisation departments (`management`, `hr`, `sales_marketing`, `finance`, `it`, `operations`, `external`) on `profiles.department_id` and every table with a `department` column, sets each employee's HR-facing department from their role (Personal Assistance → Operations & Administration), and recreates `dashboard_stats` with the new department ids.
+
+### 2b. Client/requirement fields — `mysql/client-requirement-fields.sql`
+
+| Table | Columns |
+|---|---|
+| `clients` | `services`, `coordinator_name`, `coordinator_contact`, `assigned_person` |
+| `requirements` | `ticket_no`, `services`, `additional_service`, `opening_date`, `assigned_person` |
+
+Run them, e.g.:
+
+```bash
+mysql -u <user> -p <database_name> < mysql/attendance-advanced.sql
+mysql -u <user> -p <database_name> < mysql/client-requirement-fields.sql
+```
+
+## 3. Deploy steps (Linux server)
+
+```bash
+# 1. Extract at the project ROOT (overwrite in place). Example:
+cd /home/ubuntu/crm-app-new
+unzip -o ~/yyjcpl-crm-mysql.zip -d /home/ubuntu/crm-app-new
+
+# 2. Confirm the new files landed at the ROOT (not in a subfolder):
+ls -1 /home/ubuntu/crm-app-new            # expect: app.js  dist  server  mysql  package.json ...
+ls -lt /home/ubuntu/crm-app-new/dist/assets | head -3   # expect index-*.js dated today
+
+# 3. Confirm your real .env is still there (the ZIP does not ship one):
+ls -l /home/ubuntu/crm-app-new/.env
+
+# 4. Run the DB migrations (only these files):
+mysql -u <user> -p <database_name> < mysql/attendance-advanced.sql
+mysql -u <user> -p <database_name> < mysql/client-requirement-fields.sql
+
+# 5. Restart the API (REQUIRED - new columns + new code only load after restart):
+pm2 restart crm-api
+pm2 logs crm-api --lines 40 --nostream
+```
+
+Node dependencies (`package.json`) did not change for this build, so `npm install` is not required.
+
+## 4. If the site still shows old behaviour after the above
+
+The Node API serves the frontend from `<project_root>/dist` (see `server/src/index.js`). So:
+
+- If `dist/` is not at `<project_root>/dist`, the app cannot find the frontend. Check step 2 above.
+- If the website is served by a **separate web server** (Apache/Hostinger — the build ships a `dist/.htaccess` and `CORS_ORIGIN=https://crm.tuktuk.live`), then that host's copy of `dist/` must **also** be updated. Deploying only the API server will not change the UI.
+
+Quick server-side check:
+```bash
+grep -c GLOBAL_VIEW_ROLES /home/ubuntu/crm-app-new/server/src/config.js   # must be >= 1
+grep -c DOCUMENT_ADMIN_ROLES /home/ubuntu/crm-app-new/server/src/routes/crud.js   # must be >= 1
+grep -c 'Manual marking + day register' /home/ubuntu/crm-app-new/server/src/routes/attendance.js   # must be >= 1
+test -f /home/ubuntu/crm-app-new/server/src/routes/attendance.js && echo attendance-route-ok
+```
+`DOCUMENT_ADMIN_ROLES` and `server/src/routes/attendance.js` only exist in this build. If either prints `0` / is missing, the extraction landed in the wrong folder or `pm2 restart crm-api` was not run.
+
+If Clients/Requirements still look empty, check whether the rows exist in the database at all (this separates a scoping bug from an empty DB):
+```bash
+mysql -u <user> -p <database_name> -e "select count(*) as clients from clients; select count(*) as requirements from requirements;"
+```
+Non-zero counts + empty UI ⇒ old API code still in memory (`pm2 restart crm-api`) or the frontend `dist/` was not replaced.
+
+## 5. Smoke test after deploy
+
+1. **sales_executive** / **operational_executive** / **franchise_owner** → Clients and Requirements menus visible → ALL records visible (not just their branch).
+2. **personal_assistant** → no Clients/Requirements menu; Pipeline still shows requirement titles.
+3. Users page → Role dropdown shows a single "Franchise Owner" plus "Director".
+4. Client → edit → Services / Coordinator / Assign Person save and reload.
+5. Requirement → edit → Ticket No. / Opening Date / Services / Additional Service / Assign Person save and reload.
+6. A user with an HRMS photo shows their picture in the top-right header after re-login (and after HRMS photo changes).
+7. HRMS → Attendance → names and photos appear for every employee — **no UUID fragments** in the Name column.
+8. Log in as a normal staff member → Documents → only documents attached to their own employee profile are listed. Owner/Director/HR see all documents and can filter/assign by employee.
+9. **HRMS → Employees** → edit an employee → **Team Leader** dropdown lists active staff and saves.
+10. **HRMS → My Attendance** (staff) → Check In records the current IST time; break start/end and Check Out update worked minutes.
+11. **HRMS → Holidays** → add a date → it appears in the calendar → delete it.
+12. **HRMS → Leave** (staff) → apply for 2 casual days → as the assigned Team Leader the request appears in the Approval Queue → approve → it moves to HR → HR approves → the employee's Casual balance drops by the working days in the range. HR cannot approve before the Team Leader (unless HR is also the assigned Team Leader). There is no Cancel action in Leave Records; HR rejects a request instead.
+13. **HRMS → Attendance → Day Register** → all active employees are listed, including Leave/Off/Absent rows that have no attendance record → mark Present for an employee → the row appears with the manual source; try marking a date in a closed month → it must be rejected.
+14. **HRMS → Attendance → Monthly & Close** → close the current month → rows become locked → reopen with a reason → rows unlock and the reason is visible in Audit.
+15. **HRMS → Reports** → run Daily/Monthly/Missing check-outs → **Export CSV** and **Export Excel** each download a file; **Print** opens a printable view.
+16. **HRMS → Payroll** → choose a month → use **Add** / **Edit** for each employee → enter Basic, Allowances, Deductions and Net Salary manually → Save → the row shows Draft/Paid/On hold and the amount. Nothing is calculated automatically. Use the **CSV** / **Excel** buttons to export the month including attendance days and flags.
+16a. **Dashboard** (Owner / HR / Director) → Late Today and Early Departures cards open the employee list for the date; Monthly Analytics and Headcount panels render; Pending Actions counts pending leaves, corrections and missing check-outs.
+16b. **Live Board** and **Day Register** → a person punched in with no check-out shows **Missing check-out** after office hours; the register search / department / status filters narrow the list.
+17. Verify there is **no Half Day option anywhere** in the HRMS UI and no Overtime setting is enabled.
+18. **HRMS → Audit** → each row shows the **user** who did it; the user filter narrows the list; action options change with the selected module.
+19. **HRMS → Reports → Audit log** → only readable columns (Date, User, Module, Action, Details, Reason); no UUIDs.
+20. **Notification Center** → as HR, all notifications are visible and status shows **Sent** (not Pending) for in-app rows.
+21. Log in as **Owner** → the **My Attendance** tab is not shown; Director and Franchise Owner behave the same. HR/staff still see it.
+22. **HRMS → Employees → edit** → Department is a dropdown containing the organisation list; legacy values are shown as “(current)” until changed.

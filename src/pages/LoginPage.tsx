@@ -24,7 +24,8 @@ function LoginForm() {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) { setError(error.message); setLoading(false); return; }
 
-    const redirect = searchParams.get("redirect") || "/dashboard";
+    const rawRedirect = searchParams.get("redirect") || "/dashboard";
+    const redirect = rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "/dashboard";
     navigate(redirect);
   };
 
@@ -32,6 +33,7 @@ function LoginForm() {
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-600 to-indigo-900 p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8">
         <div className="text-center mb-8">
+          <img src="/logo.png" alt="YYJCPL" className="h-20 w-auto mx-auto mb-4" />
           <h1 className="text-3xl font-bold text-slate-900">YYJCPL CRM</h1>
           <p className="text-slate-500 mt-2">Sign in to your account</p>
         </div>

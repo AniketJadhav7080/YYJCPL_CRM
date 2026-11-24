@@ -8,6 +8,7 @@ export interface User {
   is_active: boolean;
   client_id: string | null;
   branch_id: string | null;
+  department_id: string | null;
 }
 
 export const API_BASE = import.meta.env.VITE_API_URL || "";
@@ -18,7 +19,7 @@ const USER_KEY = "yyjcpl_user";
 const DEPARTMENT_SCOPED_TABLES = new Set([
   "clients", "client_contacts", "client_agreements", "client_followups", "client_documents",
   "candidates", "requirements", "pipeline", "interviews", "placements", "invoices",
-  "franchises", "franchise_leads", "franchise_trainings", "leads", "lead_followups",
+  "franchise_leads", "franchise_trainings", "leads", "lead_followups",
   "quotations", "deals", "sales_payments", "transactions", "receipts", "documents",
 ]);
 
@@ -44,6 +45,15 @@ function emit(event: string, user: User | null) {
 
 function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
+}
+
+function tokenExpired(token: string): boolean {
+  try {
+    const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return typeof payload.exp === "number" && payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
 }
 
 function getStoredUser(): User | null {
@@ -79,9 +89,34 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
 
   if (!res.ok) {
     const msg = body?.error || body?.message || `Request failed (${res.status})`;
-    return { data: null, error: { message: msg } };
+    const error: any = { message: msg, status: res.status };
+    if (res.status === 401) {
+      // Session is dead (expired/invalid token or deactivated account).
+      // Purge it and force a clean re-login instead of stranding the UI
+      // in a half-logged-in state where every action fails confusingly.
+      setSession(null, null);
+      emit("SIGNED_OUT", null);
+      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+        window.location.href = "/login";
+      }
+    }
+    return { data: null, error };
   }
   return { data: body, error: null };
+}
+
+export function readStoredSession(): { token: string | null; user: User | null } {
+  return { token: getToken(), user: getStoredUser() };
+}
+
+// Pull the current profile from the API (avatar/name may have changed since
+// login) and cache it. Returns null on network/session failure.
+export async function refreshCurrentUser(): Promise<User | null> {
+  const { data, error } = await request("/api/auth/me");
+  if (error || !data?.user) return null;
+  const user: User = data.user;
+  setSession(getToken(), user);
+  return user;
 }
 
 const JOIN_RE = /([a-zA-Z_]+):([a-zA-Z_]+)\(([^)]*)\)/g;
@@ -101,6 +136,7 @@ class QueryBuilder {
   private selectCols = "*";
   private joins: { alias: string; table: string; cols: string }[] = [];
   private filters: string[] = [];
+  private exactId: string | null = null;
   private orderCol = "";
   private orderDir = "desc";
   private limitVal: number | null = null;
@@ -128,11 +164,13 @@ class QueryBuilder {
 
   eq(col: string, val: any) {
     this.filters.push(`${encodeURIComponent(col)}=${encodeURIComponent(String(val))}`);
+    if (col === "id" && !Array.isArray(val)) this.exactId = String(val);
     return this;
   }
 
   in(col: string, vals: any[]) {
     this.filters.push(`${encodeURIComponent(col)}=${vals.map((v) => encodeURIComponent(String(v))).join(",")}`);
+    if (col === "id") this.exactId = null;
     return this;
   }
 
@@ -143,6 +181,16 @@ class QueryBuilder {
 
   lte(col: string, val: any) {
     this.filters.push(`${encodeURIComponent(col)}__lte=${encodeURIComponent(String(val))}`);
+    return this;
+  }
+
+  gt(col: string, val: any) {
+    this.filters.push(`${encodeURIComponent(col)}__gt=${encodeURIComponent(String(val))}`);
+    return this;
+  }
+
+  lt(col: string, val: any) {
+    this.filters.push(`${encodeURIComponent(col)}__lt=${encodeURIComponent(String(val))}`);
     return this;
   }
 
@@ -161,13 +209,22 @@ class QueryBuilder {
     parts.forEach((p) => {
       const m = p.match(/^([a-zA-Z_]+)(::[a-zA-Z_]+)?\.ilike\.(.*)$/);
       if (m) {
-        fields.push(m[1]);
-        terms.push(m[3].replace(/^%/, "").replace(/%$/, ""));
+        if (!fields.includes(m[1])) fields.push(m[1]);
+        const term = m[3].replace(/^%/, "").replace(/%$/, "").trim();
+        if (term) terms.push(term);
       }
     });
     if (fields.length && terms.length) {
-      const term = terms[0];
-      this.filters.push(`search=${encodeURIComponent(term)}&search_fields=${fields.map(encodeURIComponent).join(",")}`);
+      this.filters.push(`search=${encodeURIComponent(terms.join(" "))}&search_fields=${fields.map((f) => encodeURIComponent(f)).join(",")}`);
+    }
+    return this;
+  }
+
+  search(term: string, fields: string[]) {
+    const clean = String(term || "").trim();
+    const cols = (fields || []).filter((f) => /^[a-zA-Z_]+$/.test(f));
+    if (clean && cols.length) {
+      this.filters.push(`search=${encodeURIComponent(clean)}&search_fields=${cols.map((c) => encodeURIComponent(c)).join(",")}`);
     }
     return this;
   }
@@ -195,7 +252,7 @@ class QueryBuilder {
 
   insert(rows: any[]) {
     this.method = "insert";
-    this.payload = rows?.[0] ?? rows;
+    this.payload = Array.isArray(rows) && rows.length > 1 ? rows : rows?.[0] ?? rows;
     return this;
   }
 
@@ -232,12 +289,15 @@ class QueryBuilder {
         if (this.joins.length && result.length) {
           for (const join of this.joins) {
             const fk = `${join.alias}_id`;
-            const ids = result.map((r: any) => r[fk]).filter(Boolean);
+            const ids: string[] = [...new Set(result.map((r: any) => r[fk]).filter(Boolean))].map((v) => String(v));
             const byId = new Map();
             if (ids.length) {
               const deptParam = activeDepartment && DEPARTMENT_SCOPED_TABLES.has(join.table) ? `&department=${encodeURIComponent(activeDepartment)}` : "";
-              const { data: jd, error: je } = await request(`/api/${join.table}?select=${encodeURIComponent(join.cols)}&id=${ids.map(encodeURIComponent).join(",")}${deptParam}`);
-              if (!je && jd?.data) jd.data.forEach((r: any) => byId.set(r.id, r));
+              for (let i = 0; i < ids.length; i += 100) {
+                const chunk = ids.slice(i, i + 100);
+                const { data: jd, error: je } = await request(`/api/${join.table}?select=${encodeURIComponent(join.cols)}&id=${chunk.map((v: string) => encodeURIComponent(v)).join(",")}${deptParam}`);
+                if (!je && jd?.data) jd.data.forEach((r: any) => byId.set(r.id, r));
+              }
             }
             result = result.map((r: any) => ({ ...r, [join.alias]: r[fk] ? byId.get(r[fk]) ?? null : null }));
           }
@@ -263,9 +323,8 @@ class QueryBuilder {
       }
 
       if (this.method === "update") {
-        const idParam = this.filters.find((f) => f.startsWith("id="));
-        if (!idParam) return { data: null, error: { message: "Missing id filter" } };
-        const id = decodeURIComponent(idParam.split("=")[1]);
+        if (!this.exactId) return { data: null, error: { message: "Missing id filter" } };
+        const id = this.exactId;
         const deptParam = deptScoped(this.table) && activeDepartment ? `?department=${encodeURIComponent(activeDepartment)}` : "";
         return request(`/api/${this.table}/${encodeURIComponent(id)}${deptParam}`, {
           method: "PATCH",
@@ -274,9 +333,8 @@ class QueryBuilder {
       }
 
       if (this.method === "delete") {
-        const idParam = this.filters.find((f) => f.startsWith("id="));
-        if (!idParam) return { data: null, error: { message: "Missing id filter" } };
-        const id = decodeURIComponent(idParam.split("=")[1]);
+        if (!this.exactId) return { data: null, error: { message: "Missing id filter" } };
+        const id = this.exactId;
         const deptParam = deptScoped(this.table) && activeDepartment ? `?department=${encodeURIComponent(activeDepartment)}` : "";
         return request(`/api/${this.table}/${encodeURIComponent(id)}${deptParam}`, { method: "DELETE" });
       }
@@ -317,12 +375,21 @@ const auth = {
 
   async getSession() {
     const token = getToken();
+    if (!token || tokenExpired(token)) {
+      if (token) setSession(null, null);
+      return { data: { session: null } };
+    }
     const user = getStoredUser();
-    if (!token) return { data: { session: null } };
-    return { data: { session: user ? { user, access_token: token } : null } };
+    if (!user) return { data: { session: null } };
+    return { data: { session: { user: user, access_token: token } } };
   },
 
   async getUser() {
+    const token = getToken();
+    if (!token || tokenExpired(token)) {
+      if (token) setSession(null, null);
+      return { data: { user: null }, error: null };
+    }
     const user = getStoredUser();
     return { data: { user }, error: null };
   },
@@ -362,8 +429,7 @@ const storage = {
 export function fileUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   if (url.startsWith("http")) return url;
-  const token = getToken();
-  return token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url;
+  return url;
 }
 
 export const supabase = {

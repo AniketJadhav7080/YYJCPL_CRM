@@ -42,4 +42,7 @@ npm --prefix server run dev   # or: node server/src/index.js
 
 - `VITE_API_URL` (frontend `.env`) can stay empty: the API and SPA share one origin in production, and dev uses the Vite proxy.
 - Department-scoped tables are filtered by `department` (active department in the sidebar) plus the user's `branch_id`.
-- File uploads are stored on disk under `UPLOAD_DIR`; downloads require the JWT as `?token=`.
+- File uploads are stored on disk under `UPLOAD_DIR`; new files get unguessable
+  UUID-prefixed names and are served publicly at `/api/upload/:name` (required
+  so `<img>` tags can load them — filenames cannot be listed or guessed).
+  Deleting a file removes every stored copy and requires an HR/admin role.

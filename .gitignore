@@ -9,3 +9,22 @@ next-env.d.ts
 !.env.example
 server/*.log
 server/uploads/
+uploads/
+*.zip
+
+# Generated deploy packages (never commit build artifacts)
+deploy-package/
+db-package/
+hosting-prep/
+
+# Legacy Hostinger SQL bundles (the runnable migrations live in mysql/)
+HOSTINGER_*.sql
+
+# Local-only migration/test scripts (machine-specific paths / credentials)
+server/*.mjs
+
+# Unused personal photos / duplicate logo copies in public/
+public/*.jpeg
+public/favicon copy.png
+public/logo_old.png
+public/original_logo.png

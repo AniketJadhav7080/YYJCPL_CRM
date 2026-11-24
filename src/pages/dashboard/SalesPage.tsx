@@ -139,7 +139,7 @@ export default function SalesPage() {
                   <div className="space-y-2">{quotations.map((q: any) => (
                     <div key={q.id} className="flex items-center justify-between bg-slate-50 rounded-lg p-3 text-sm">
                       <div><p className="font-medium">{q.quote_number}</p><p className="text-xs text-slate-500">{new Date(q.quote_date || q.created_at).toLocaleDateString()}</p></div>
-                      <div className="text-right"><p className="font-medium">₹{Number(q.amount).toLocaleString("en-IN")}</p><span className="text-xs text-slate-500">{q.status}</span></div>
+                      <div className="text-right"><p className="font-medium">₹{(Number(q.amount) || 0).toLocaleString("en-IN")}</p><span className="text-xs text-slate-500">{q.status}</span></div>
                     </div>
                   ))}</div>
                 )}
@@ -153,8 +153,8 @@ export default function SalesPage() {
                 {deals.length === 0 ? <p className="text-sm text-slate-500 text-center py-6">No deals.</p> : (
                   <div className="space-y-2">{deals.map((d: any) => (
                     <div key={d.id} className="flex items-center justify-between bg-slate-50 rounded-lg p-3 text-sm">
-                      <div><p className="font-medium">{d.title}</p><p className="text-xs text-slate-500">{d.stage.replace(/_/g, " ")}</p></div>
-                      <div className="text-right"><p className="font-medium">₹{Number(d.value).toLocaleString("en-IN")}</p>{d.expected_close_date && <p className="text-xs text-slate-500">Close: {new Date(d.expected_close_date).toLocaleDateString()}</p>}</div>
+                      <div><p className="font-medium">{d.title}</p><p className="text-xs text-slate-500">{String(d.stage || "—").replace(/_/g, " ")}</p></div>
+                      <div className="text-right"><p className="font-medium">₹{(Number(d.value) || 0).toLocaleString("en-IN")}</p>{d.expected_close_date && <p className="text-xs text-slate-500">Close: {new Date(d.expected_close_date).toLocaleDateString()}</p>}</div>
                     </div>
                   ))}</div>
                 )}
@@ -168,7 +168,7 @@ export default function SalesPage() {
                 {payments.length === 0 ? <p className="text-sm text-slate-500 text-center py-6">No payments.</p> : (
                   <div className="space-y-2">{payments.map((p: any) => (
                     <div key={p.id} className="flex items-center justify-between bg-slate-50 rounded-lg p-3 text-sm">
-                      <div><p className="font-medium">₹{Number(p.amount).toLocaleString("en-IN")}</p><p className="text-xs text-slate-500">{new Date(p.payment_date || p.created_at).toLocaleDateString()}</p></div>
+                      <div><p className="font-medium">₹{(Number(p.amount) || 0).toLocaleString("en-IN")}</p><p className="text-xs text-slate-500">{new Date(p.payment_date || p.created_at).toLocaleDateString()}</p></div>
                       <div className="text-right"><span className="text-xs text-slate-500">{p.method || "—"}</span><p className={`text-xs font-medium ${p.status === "completed" ? "text-green-600" : "text-yellow-600"}`}>{p.status}</p></div>
                     </div>
                   ))}</div>
@@ -178,7 +178,7 @@ export default function SalesPage() {
           </div>
         )}
       </Modal>
-      <Modal open={subModal.open} onClose={() => setSubModal({ open: false, type: "" })} title={`Add ${subModal.type.replace("_", " ")}`}>
+      <Modal open={subModal.open} onClose={() => setSubModal({ open: false, type: "" })} title={`Add ${subModal.type.replace(/_/g, " ")}`}>
         <form onSubmit={addSubItem} className="space-y-4">
           {subModal.type === "lead_followups" && (
             <div>

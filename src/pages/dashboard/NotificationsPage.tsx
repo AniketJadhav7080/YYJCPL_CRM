@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import DataTable, { type Column } from "../../components/DataTable";
 import Modal from "../../components/Modal";
 import { useCrud } from "../../lib/useCrud";
+import { useAuth } from "../../contexts/AuthContext";
 import { Send } from "lucide-react";
 
 interface Notification {
@@ -9,16 +10,20 @@ interface Notification {
   title: string | null; message: string | null; status: string; created_at: string;
 }
 
+const label = (v: string) => v.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
 const columns: Column<Notification>[] = [
   { key: "title", label: "Title" }, { key: "message", label: "Message" },
-  { key: "channel", label: "Channel", render: (n) => <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${n.channel === "whatsapp" ? "bg-green-100 text-green-700" : n.channel === "email" ? "bg-blue-100 text-blue-700" : "bg-purple-100 text-purple-700"}`}>{n.channel}</span> },
-  { key: "status", label: "Status", render: (n) => <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${n.status === "sent" ? "bg-green-100 text-green-700" : n.status === "pending" ? "bg-yellow-100 text-yellow-700" : "bg-red-100 text-red-700"}`}>{n.status}</span> },
+  { key: "channel", label: "Channel", render: (n) => <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${n.channel === "whatsapp" ? "bg-green-100 text-green-700" : n.channel === "email" ? "bg-blue-100 text-blue-700" : "bg-purple-100 text-purple-700"}`}>{label(n.channel)}</span> },
+  { key: "status", label: "Status", render: (n) => <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${n.status === "sent" ? "bg-green-100 text-green-700" : n.status === "pending" ? "bg-yellow-100 text-yellow-700" : "bg-red-100 text-red-700"}`}>{label(n.status)}</span> },
   { key: "created_at", label: "Created", render: (n) => new Date(n.created_at).toLocaleDateString() },
 ];
 
 const defaultForm = { user_id: "", channel: "email", type: "", title: "", message: "" };
 
 export default function NotificationsPage() {
+  const { role } = useAuth();
+  const isClient = role === "client";
   const { data, loading, searchQuery, search, fetch: fetchData, remove, supabase } = useCrud<Notification>("notifications", ["title", "channel", "status"]);
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -32,7 +37,7 @@ export default function NotificationsPage() {
     e.preventDefault();
     setFormError(null);
     setSubmitting(true);
-    const payload = { user_id: form.user_id || null, channel: form.channel, type: form.type || null, title: form.title, message: form.message, status: "pending" };
+    const payload = { user_id: form.user_id || null, channel: form.channel, type: form.type || null, title: form.title, message: form.message, status: "sent" };
     const { error } = await supabase.from("notifications").insert([payload]).select("id").single();
     if (error) { setFormError(error.message); setSubmitting(false); return; }
     setSubmitting(false);
@@ -45,7 +50,7 @@ export default function NotificationsPage() {
 
   return (
     <>
-      <DataTable title="Notification Center" columns={columns} data={data} loading={loading} onAdd={() => setModalOpen(true)} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by title, channel..." onDelete={handleDelete} />
+      <DataTable title="Notification Center" columns={columns} data={data} loading={loading} onAdd={isClient ? undefined : () => setModalOpen(true)} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by title, channel..." onDelete={isClient ? undefined : handleDelete} />
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Send Notification">
         <form onSubmit={handleSubmit} className="space-y-4">
           <div><label className="block text-sm font-medium text-slate-700 mb-1">User</label><select value={form.user_id} onChange={(e) => setForm({ ...form, user_id: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"><option value="">All Users</option>{users.map((u) => <option key={u.id} value={u.id}>{u.full_name || u.email}</option>)}</select></div>

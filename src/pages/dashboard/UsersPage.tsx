@@ -1,12 +1,15 @@
 import { useEffect, useState, useMemo } from "react";
 import Modal from "../../components/Modal";
+import Avatar from "../../components/Avatar";
 import { supabase, API_BASE } from "../../lib/supabase/client";
 import { USER_ROLES, type UserRole } from "../../lib/types";
-import { Shield, Plus, Search, MapPin } from "lucide-react";
+import { DEPARTMENTS, deptLabel, defaultDeptForRole } from "../../contexts/DepartmentContext";
+import { Shield, Plus, Search, MapPin, Key, Eye, EyeOff } from "lucide-react";
 
 interface Profile {
   id: string; email: string | null; full_name: string | null; role: UserRole | null;
   phone: string | null; is_active: boolean; created_at: string; branch_id: string | null;
+  avatar_url: string | null; department_id: string | null;
 }
 
 export default function UsersPage() {
@@ -16,14 +19,24 @@ export default function UsersPage() {
   const [createModal, setCreateModal] = useState(false);
   const [selected, setSelected] = useState<Profile | null>(null);
   const [newRole, setNewRole] = useState<UserRole>("recruiter");
-  const [createForm, setCreateForm] = useState({ email: "", password: "", full_name: "", phone: "", role: "recruiter" as UserRole, client_id: "", branch_id: "" });
+  const [newDept, setNewDept] = useState<string>("");
+  const [newBranch, setNewBranch] = useState<string>("");
+  const [createForm, setCreateForm] = useState({ email: "", password: "", full_name: "", phone: "", role: "recruiter" as UserRole, client_id: "", branch_id: "", department_id: defaultDeptForRole("recruiter") || "" });
   const [clients, setClients] = useState<{ id: string; company_name: string }[]>([]);
   const [branches, setBranches] = useState<{ id: string; name: string }[]>([]);
+  const [employees, setEmployees] = useState<{ user_id: string | null; email: string | null; photo_url: string | null; full_name: string | null }[]>([]);
   const [currentUserBranch, setCurrentUserBranch] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [currentRole, setCurrentRole] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [pwModal, setPwModal] = useState(false);
+  const [pwTarget, setPwTarget] = useState<Profile | null>(null);
+  const [pwForm, setPwForm] = useState({ current_password: "", new_password: "", confirm_password: "" });
+  const [pwLoading, setPwLoading] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [showPw, setShowPw] = useState({ current: false, new: false, confirm: false });
   const filtered = useMemo(() => {
     if (!searchQuery) return data;
     const q = searchQuery.toLowerCase();
@@ -44,12 +57,14 @@ export default function UsersPage() {
     loadUsers();
     supabase.from("clients").select("id, company_name").order("company_name").then(({ data: d }) => { if (d) setClients(d); }, () => {});
     supabase.from("branches").select("id, name").order("name").then(({ data: d }) => { if (d) setBranches(d); }, () => {});
+    supabase.from("employees").select("user_id, email, photo_url, full_name").then(({ data: d }) => { if (d) setEmployees(d); }, () => {});
   }, []);
 
   useEffect(() => {
     supabase.auth.getUser().then((result) => {
       const user = result.data?.user ?? null;
       if (user) {
+        setCurrentUserId(user.id);
         supabase.from("profiles").select("role, branch_id").eq("id", user.id).single().then(({ data }) => {
           if (data) { setCurrentRole(data.role); setCurrentUserBranch(data.branch_id ?? null); }
         }, () => {});
@@ -63,6 +78,16 @@ export default function UsersPage() {
     return m;
   }, [branches]);
 
+  const photoFor = (profile: Profile): string | null => {
+    if (profile.avatar_url) return profile.avatar_url;
+    const email = (profile.email || "").toLowerCase();
+    const emp = employees.find((e) =>
+      (e.user_id && e.user_id === profile.id) ||
+      (email && e.email && String(e.email).toLowerCase() === email)
+    );
+    return emp?.photo_url || null;
+  };
+
   const isSuperAdmin = currentRole === "super_admin";
 
   const canDelete = currentRole === "super_admin" || currentRole === "director";
@@ -70,18 +95,59 @@ export default function UsersPage() {
   const allowedRoles = useMemo(() => {
     if (currentRole === "super_admin") return USER_ROLES;
     if (currentRole === "director") return USER_ROLES.filter((r) => r.value !== "super_admin");
-    return USER_ROLES.filter((r) => !["super_admin", "director"].includes(r.value));
+    return USER_ROLES.filter((r) => !["super_admin", "director", "franchise_owner"].includes(r.value));
   }, [currentRole]);
 
   const updateRole = async () => {
     if (!selected) return;
-    const { error } = await supabase.from("profiles").update({ role: newRole }).eq("id", selected.id);
-    if (error) { alert(error.message); return; }
+    const dept = newRole === "super_admin" || newRole === "director" ? null : (newDept || null);
+    const branch = newRole === "super_admin" || newRole === "director" ? null : (newBranch || null);
+    const { error } = await supabase.from("profiles").update({ role: newRole, department_id: dept, branch_id: branch }).eq("id", selected.id);
+    if (error) {
+      const status = (error as any)?.status;
+      if (status === 401 || status === 403) {
+        // The server decides by the role on record, not by what this tab
+        // displays. Re-read my own role: if this tab's session went stale
+        // (another login replaced it, or it expired), say so exactly.
+        try {
+          const { data: me } = await supabase.from("profiles").select("role").eq("id", currentUserId).limit(1);
+          const myRole = Array.isArray(me) ? (me[0] as any)?.role : (me as any)?.role;
+          if (!myRole || myRole !== "super_admin") {
+            alert("This session is no longer an Owner session (it changed or expired in another tab/window). Please log out and log in again, then retry.");
+            setEditModal(false);
+            await loadUsers();
+            return;
+          }
+        } catch { /* fall through to raw message */ }
+      }
+      alert(error.message);
+      return;
+    }
+    if (branch) {
+      await supabase.from("employees").update({ branch_id: branch }).eq("user_id", selected.id);
+      if (selected.email) {
+        const { data: empByEmail } = await supabase.from("employees").select("id").eq("email", selected.email).limit(1);
+        if (empByEmail && empByEmail[0]) await supabase.from("employees").update({ branch_id: branch }).eq("id", empByEmail[0].id);
+      }
+    }
+    // Keep the linked employee record's HR-facing department in step with the
+    // login account (employees.department stores the readable label).
+    const empDept = deptLabel(dept) || null;
+    await supabase.from("employees").update({ department: empDept }).eq("user_id", selected.id);
+    if (selected.email) {
+      const { data: empByEmail } = await supabase.from("employees").select("id").eq("email", selected.email).limit(1);
+      if (empByEmail && empByEmail[0]) await supabase.from("employees").update({ department: empDept }).eq("id", empByEmail[0].id);
+    }
     setEditModal(false); await loadUsers();
   };
 
+  const canToggleActive = currentRole === "super_admin" || currentRole === "director";
+
   const toggleActive = async (profile: Profile) => {
-    await supabase.from("profiles").update({ is_active: !profile.is_active }).eq("id", profile.id);
+    if (!canToggleActive) { alert("Only admins can activate or deactivate users"); return; }
+    if (profile.id === currentUserId) { alert("You cannot deactivate your own account"); return; }
+    const { error } = await supabase.from("profiles").update({ is_active: !profile.is_active }).eq("id", profile.id);
+    if (error) alert(error.message);
     await loadUsers();
   };
 
@@ -101,6 +167,31 @@ export default function UsersPage() {
     await loadUsers();
   };
 
+  const handleChangePassword = async () => {
+    if (!pwTarget) return;
+    setPwError(null);
+    if (pwForm.new_password.length < 6) { setPwError("Password must be at least 6 characters"); return; }
+    if (pwForm.new_password !== pwForm.confirm_password) { setPwError("Passwords do not match"); return; }
+    const isSelf = pwTarget.id === currentUserId;
+    if (isSelf && !pwForm.current_password) { setPwError("Current password is required"); return; }
+    setPwLoading(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Not signed in");
+      const res = await fetch(`${API_BASE}/api/auth/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ user_id: pwTarget.id, new_password: pwForm.new_password, current_password: isSelf ? pwForm.current_password : undefined }),
+      });
+      const resBody = await res.json();
+      if (!res.ok) throw new Error(resBody?.error || "Failed to change password");
+      alert("Password changed successfully");
+      setPwModal(false);
+      setPwForm({ current_password: "", new_password: "", confirm_password: "" });
+    } catch (err: any) { setPwError(err?.message || "Error"); }
+    setPwLoading(false);
+  };
+
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
@@ -111,21 +202,22 @@ export default function UsersPage() {
         <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
         <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search by name, email, phone, role..." className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
       </div>
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
         {loading ? (
           <div className="flex items-center justify-center py-16"><div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" /></div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-slate-200 bg-slate-50">
-                {["Name", "Email", "Phone", "Role", "Branch", "Status", "Joined", "Actions"].map((h) => (
+                {["Name", "Email", "Phone", "Role", "Department", "Branch", "Status", "Joined", "Actions"].map((h) => (
                   <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">{h}</th>
                 ))}
               </tr></thead>
               <tbody>
                 {filtered.map((profile) => (
                   <tr key={profile.id} className="border-b border-slate-100 hover:bg-slate-50 transition">
-                    <td className="px-4 py-3 font-medium text-slate-900">{profile.full_name || "—"}</td>
+                    <td className="px-4 py-3"><div className="flex items-center gap-2.5"><Avatar src={photoFor(profile)} name={profile.full_name} size={32} /><span className="font-medium text-slate-900">{profile.full_name || "—"}</span></div></td>
                     <td className="px-4 py-3 text-slate-700">{profile.email || "—"}</td>
                     <td className="px-4 py-3 text-slate-700">{profile.phone || "—"}</td>
                     <td className="px-4 py-3">
@@ -141,6 +233,15 @@ export default function UsersPage() {
                       </span>
                     </td>
                     <td className="px-4 py-3">
+                      {profile.role === "super_admin" || profile.role === "director" ? (
+                        <span className="text-xs text-slate-400">All</span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+                          {DEPARTMENTS.find((d) => d.id === profile.department_id)?.label || "—"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
                       {profile.branch_id ? (
                         <span className="inline-flex items-center gap-1 text-xs text-slate-600"><MapPin size={11} /> {branchMap[profile.branch_id] || "—"}</span>
                       ) : (
@@ -151,8 +252,9 @@ export default function UsersPage() {
                     <td className="px-4 py-3 text-slate-500">{new Date(profile.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        {isSuperAdmin && <button onClick={() => { setSelected(profile); setNewRole(profile.role || "recruiter"); setEditModal(true); }} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">Change Role</button>}
-                        <button onClick={() => toggleActive(profile)} className={`text-xs font-medium cursor-pointer ${profile.is_active ? "text-red-600 hover:text-red-800" : "text-green-600 hover:text-green-800"}`}>{profile.is_active ? "Deactivate" : "Activate"}</button>
+                        {isSuperAdmin && <button onClick={() => { setSelected(profile); setNewRole(profile.role || "recruiter"); setNewDept(profile.department_id || ""); setNewBranch(profile.branch_id || ""); setEditModal(true); }} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">Change Role</button>}
+                        {isSuperAdmin && <button onClick={() => { setPwTarget(profile); setPwForm({ current_password: "", new_password: "", confirm_password: "" }); setPwError(null); setShowPw({ current: false, new: false, confirm: false }); setPwModal(true); }} className="flex items-center gap-1 text-xs text-amber-600 hover:text-amber-800 font-medium cursor-pointer"><Key size={12} /> Password</button>}
+                        {canToggleActive && <button onClick={() => toggleActive(profile)} className={`text-xs font-medium cursor-pointer ${profile.is_active ? "text-red-600 hover:text-red-800" : "text-green-600 hover:text-green-800"}`}>{profile.is_active ? "Deactivate" : "Activate"}</button>}
                         {canDelete && <button onClick={() => handleDelete(profile)} className="text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer">Delete</button>}
                       </div>
                     </td>
@@ -166,10 +268,28 @@ export default function UsersPage() {
       <Modal open={editModal} onClose={() => setEditModal(false)} title={`Change Role — ${selected?.full_name || selected?.email}`}>
         <div className="space-y-5">
           <div><label className="block text-sm font-medium text-slate-700 mb-2">Select Role</label>
-            <select value={newRole} onChange={(e) => setNewRole(e.target.value as UserRole)} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
-              {USER_ROLES.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
+            <select value={newRole} onChange={(e) => { const r = e.target.value as UserRole; setNewRole(r); setNewDept(r === "super_admin" || r === "director" ? "" : (defaultDeptForRole(r) || "")); }} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+              {allowedRoles.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
             </select>
           </div>
+          {newRole !== "super_admin" && newRole !== "director" && (
+            <div><label className="block text-sm font-medium text-slate-700 mb-2">Branch</label>
+              <select value={newBranch} onChange={(e) => setNewBranch(e.target.value)} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                <option value="">Select Branch</option>
+                {branches.map((b) => (<option key={b.id} value={b.id}>{b.name}</option>))}
+              </select>
+              <p className="text-xs text-slate-400 mt-1.5">The linked employee record moves to this branch too.</p>
+            </div>
+          )}
+          {newRole !== "super_admin" && newRole !== "director" && newRole !== "client" && (
+            <div><label className="block text-sm font-medium text-slate-700 mb-2">Department</label>
+              <select value={newDept} onChange={(e) => setNewDept(e.target.value)} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                <option value="">Select Department</option>
+                {DEPARTMENTS.map((d) => (<option key={d.id} value={d.id}>{d.label}</option>))}
+              </select>
+              <p className="text-xs text-slate-400 mt-1.5">The user will only see this department's data after logging in.</p>
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button onClick={() => setEditModal(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition cursor-pointer">Cancel</button>
             <button onClick={updateRole} className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition cursor-pointer">Update Role</button>
@@ -185,10 +305,10 @@ export default function UsersPage() {
             const { data: { session } } = await supabase.auth.getSession();
             if (!session) throw new Error("Not signed in");
             if (createForm.password.length < 6) throw new Error("Password must be at least 6 characters");
-            if (isSuperAdmin && createForm.role !== "super_admin" && !createForm.branch_id) throw new Error("Select a branch for this user");
+            if ((isSuperAdmin || currentRole === "director") && createForm.role !== "super_admin" && !createForm.branch_id) throw new Error("Select a branch for this user");
             const payload = {
               ...createForm,
-              ...(isSuperAdmin ? {} : { branch_id: undefined }),
+              ...((isSuperAdmin || currentRole === "director") ? {} : { branch_id: undefined }),
             };
             const res = await fetch(`${API_BASE}/api/auth/create-user`, {
               method: "POST",
@@ -199,18 +319,26 @@ export default function UsersPage() {
             if (!res.ok) throw new Error(resBody?.error || "Failed to create user");
             alert("Account created successfully");
             setCreateModal(false);
-            setCreateForm({ email: "", password: "", full_name: "", phone: "", role: "recruiter", client_id: "", branch_id: "" });
+            setCreateForm({ email: "", password: "", full_name: "", phone: "", role: "recruiter", client_id: "", branch_id: "", department_id: defaultDeptForRole("recruiter") || "" });
             await loadUsers();
           } catch (err: any) { setFormError(err?.message || "Error"); }
           setCreating(false);
         }} className="space-y-4">
           <div><label className="block text-sm font-medium text-slate-700 mb-1">Email *</label><input required type="email" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-          <div><label className="block text-sm font-medium text-slate-700 mb-1">Password *</label><input required type="text" value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+          <div><label className="block text-sm font-medium text-slate-700 mb-1">Password *</label><input required type="password" value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
           <div><label className="block text-sm font-medium text-slate-700 mb-1">Full Name</label><input value={createForm.full_name} onChange={(e) => setCreateForm({ ...createForm, full_name: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
           <div><label className="block text-sm font-medium text-slate-700 mb-1">Phone</label><input value={createForm.phone} onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-          <div><label className="block text-sm font-medium text-slate-700 mb-1">Role *</label><select value={createForm.role} onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as UserRole, client_id: "" })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
+          <div><label className="block text-sm font-medium text-slate-700 mb-1">Role *</label><select value={createForm.role} onChange={(e) => { const r = e.target.value as UserRole; setCreateForm({ ...createForm, role: r, client_id: "", department_id: defaultDeptForRole(r) || "" }); }} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
             {allowedRoles.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
           </select></div>
+          {createForm.role !== "super_admin" && createForm.role !== "director" && createForm.role !== "client" && (
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Department</label>
+              <select value={createForm.department_id} onChange={(e) => setCreateForm({ ...createForm, department_id: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
+                <option value="">Select Department</option>
+                {DEPARTMENTS.map((d) => (<option key={d.id} value={d.id}>{d.label}</option>))}
+              </select>
+            </div>
+          )}
           {createForm.role === "client" && (
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Company *</label>
               <select required value={createForm.client_id} onChange={(e) => setCreateForm({ ...createForm, client_id: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
@@ -219,7 +347,7 @@ export default function UsersPage() {
               </select>
             </div>
           )}
-          {isSuperAdmin && createForm.role !== "super_admin" && (
+          {(isSuperAdmin || currentRole === "director") && createForm.role !== "super_admin" && (
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Branch *</label>
               <select required value={createForm.branch_id} onChange={(e) => setCreateForm({ ...createForm, branch_id: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="">Select Branch</option>
@@ -227,8 +355,8 @@ export default function UsersPage() {
               </select>
             </div>
           )}
-          {!isSuperAdmin && currentUserBranch && (
-            <p className="text-xs text-slate-500">This account is in branch: {branchMap[currentUserBranch] || currentUserBranch}</p>
+          {!isSuperAdmin && currentRole !== "director" && currentUserBranch && (
+            <p className="text-xs text-slate-500">New account will join your branch: {branchMap[currentUserBranch] || currentUserBranch}</p>
           )}
           {formError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{formError}</div>}
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
@@ -236,6 +364,26 @@ export default function UsersPage() {
             <button type="submit" disabled={creating} className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition cursor-pointer">{creating ? "Creating..." : "Create User"}</button>
           </div>
         </form>
+      </Modal>
+      <Modal open={pwModal} onClose={() => setPwModal(false)} title={`Change Password — ${pwTarget?.full_name || pwTarget?.email}`}>
+        <div className="space-y-4">
+          {pwTarget?.id === currentUserId && (
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Current Password *</label>
+              <div className="relative"><input type={showPw.current ? "text" : "password"} value={pwForm.current_password} onChange={(e) => setPwForm({ ...pwForm, current_password: e.target.value })} className="w-full px-3 py-2.5 pr-10 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /><button type="button" onClick={() => setShowPw({ ...showPw, current: !showPw.current })} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer">{showPw.current ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
+            </div>
+          )}
+          <div><label className="block text-sm font-medium text-slate-700 mb-1">New Password *</label>
+            <div className="relative"><input type={showPw.new ? "text" : "password"} value={pwForm.new_password} onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })} className="w-full px-3 py-2.5 pr-10 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /><button type="button" onClick={() => setShowPw({ ...showPw, new: !showPw.new })} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer">{showPw.new ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
+          </div>
+          <div><label className="block text-sm font-medium text-slate-700 mb-1">Confirm New Password *</label>
+            <div className="relative"><input type={showPw.confirm ? "text" : "password"} value={pwForm.confirm_password} onChange={(e) => setPwForm({ ...pwForm, confirm_password: e.target.value })} className="w-full px-3 py-2.5 pr-10 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /><button type="button" onClick={() => setShowPw({ ...showPw, confirm: !showPw.confirm })} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer">{showPw.confirm ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
+          </div>
+          {pwError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{pwError}</div>}
+          <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+            <button onClick={() => setPwModal(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition cursor-pointer">Cancel</button>
+            <button onClick={handleChangePassword} disabled={pwLoading} className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition cursor-pointer">{pwLoading ? "Saving..." : "Change Password"}</button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

@@ -4,14 +4,13 @@ import { useState, useEffect, useRef } from "react";
 import {
   LayoutDashboard, Users, UserCheck, ClipboardList, GitBranch,
   Building2, Store, Briefcase, PhoneCall, Wallet, FileText,
-  BarChart3, Bell, Shield, LogOut, ChevronLeft, ChevronRight,
-  ChevronDown, Check, MapPin,
+  BarChart3, Bell, Shield, ChevronLeft, ChevronRight,
+  ChevronDown, Check,
 } from "lucide-react";
 import { ROLE_PERMISSIONS } from "../lib/permissions";
-import { USER_ROLES, type UserRole } from "../lib/types";
+import { type UserRole } from "../lib/types";
 import type { ModuleKey } from "../lib/permissions";
 import { DEPARTMENTS, deptSlug, useDepartment, type DepartmentId } from "../contexts/DepartmentContext";
-import { supabase } from "../lib/supabase/client";
 
 interface NavItem {
   label: string; href: string; icon: typeof LayoutDashboard; module: ModuleKey; global?: boolean;
@@ -37,29 +36,22 @@ const globalNav: NavItem[] = [
   { label: "Users", href: "/dashboard/users", icon: Shield, module: "users", global: true },
 ];
 
+const BUSINESS_ROLES = new Set(["super_admin", "director", "accountant"]);
+
 export default function Sidebar() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const { user, role: userRole, signOut } = useAuth();
+  const { role: userRole } = useAuth();
   const { dept, setDept } = useDepartment();
   const [collapsed, setCollapsed] = useState(false);
   const [deptOpen, setDeptOpen] = useState(false);
-  const [branchName, setBranchName] = useState<string | null>(null);
   const deptRef = useRef<HTMLDivElement>(null);
 
   const role = userRole as UserRole | null;
   const allowed = role ? ROLE_PERMISSIONS[role] : (["dashboard"] as ModuleKey[]);
-  const roleLabel = USER_ROLES.find((r) => r.value === role)?.label ?? "";
   const isSuperAdmin = role === "super_admin";
-  const showDeptSwitcher = !!role && role !== "client";
-
-  useEffect(() => {
-    if (!user?.branch_id) return;
-    supabase.from("branches").select("id, name").then(({ data }) => {
-      const b = data?.find((x: any) => x.id === user.branch_id);
-      if (b) setBranchName(b.name);
-    }, () => {});
-  }, [user?.branch_id]);
+  const isGlobal = role === "super_admin" || role === "director" || role === "accountant" || role === "hr_manager";
+  const showDeptSwitcher = role ? BUSINESS_ROLES.has(role) : false;
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
@@ -82,12 +74,7 @@ export default function Sidebar() {
     navigate(d ? `/dashboard/${deptSlug(d)}` : "/dashboard");
   };
 
-  const handleLogout = () => {
-    signOut();
-    navigate("/login");
-  };
-
-  const deptLabel = dept ? (DEPARTMENTS.find((d) => d.id === dept)?.label ?? "Department") : (isSuperAdmin ? "All Departments" : "Select Department");
+  const deptLabel = dept ? (DEPARTMENTS.find((d) => d.id === dept)?.label ?? "Department") : (isGlobal ? "All Departments" : "Select Department");
 
   const renderLink = (item: NavItem) => {
     const href = hrefFor(item);
@@ -105,11 +92,16 @@ export default function Sidebar() {
   const visibleBusiness = businessNav.filter((i) => allowed.includes(i.module));
   const visibleGlobal = globalNav.filter((i) => allowed.includes(i.module));
 
-  return (
+    return (
     <aside className={`bg-slate-900 text-white flex flex-col transition-all duration-300 ${collapsed ? "w-16" : "w-60"} shrink-0`}>
-      <div className="flex items-center justify-between h-16 px-4 border-b border-slate-700">
-        {!collapsed && <span className="font-bold text-lg tracking-tight whitespace-nowrap">YYJCPL CRM</span>}
-        <button onClick={() => setCollapsed(!collapsed)} className="p-1.5 rounded-lg hover:bg-slate-700 cursor-pointer transition">
+      <div className={`flex items-center justify-between h-16 px-4 border-b ${collapsed ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"}`}>
+        {!collapsed && (
+          <div className="flex items-center gap-3">
+            <img src="/logo.png" alt="YYJCPL" className="h-10 w-auto" />
+            <span className={`font-bold text-lg tracking-tight whitespace-nowrap ${collapsed ? "text-white" : "text-slate-900"}`}>YYJCPL CRM</span>
+          </div>
+        )}
+        <button onClick={() => setCollapsed(!collapsed)} className={`p-1.5 rounded-lg cursor-pointer transition ${collapsed ? "hover:bg-slate-700 text-white" : "hover:bg-slate-100 text-slate-700"}`}>
           {collapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
         </button>
       </div>
@@ -143,28 +135,20 @@ export default function Sidebar() {
           <p className="px-3 pt-1 pb-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{collapsed ? "" : "Overview"}</p>
         )}
         {visibleGlobal.map(renderLink)}
+        {role === "client" && (
+          <>
+            {!collapsed && <p className="px-3 pt-3 pb-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Services</p>}
+            {renderLink({ label: "Staffing", href: "/dashboard/client-staffing", icon: Briefcase, module: "hrms", global: true })}
+          </>
+        )}
         {visibleBusiness.length > 0 && dept && (
           <p className="px-3 pt-3 pb-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{collapsed ? "" : deptLabel}</p>
         )}
-        {visibleBusiness.length > 0 && !dept && isSuperAdmin && (
+        {visibleBusiness.length > 0 && !dept && isGlobal && (
           <p className="px-3 pt-3 pb-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">{collapsed ? "" : "Business"}</p>
         )}
         {visibleBusiness.map(renderLink)}
       </nav>
-      <div className="border-t border-slate-700 p-2">
-        {!collapsed && roleLabel && (
-          <div className="px-3 py-2 mb-1">
-            <p className="text-xs text-slate-400 truncate">{roleLabel}</p>
-            {branchName && (
-              <p className="flex items-center gap-1 text-xs text-slate-500 truncate"><MapPin size={11} className="shrink-0" /> {branchName}</p>
-            )}
-          </div>
-        )}
-        <button onClick={handleLogout} className="flex items-center gap-3 w-full px-3 py-2 rounded-lg text-sm text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer" title={collapsed ? "Logout" : undefined}>
-          <LogOut size={18} className="shrink-0" />
-          {!collapsed && <span>Logout</span>}
-        </button>
-      </div>
     </aside>
   );
 }

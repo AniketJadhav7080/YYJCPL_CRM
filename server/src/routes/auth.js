@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { query } from "../db.js";
 import { signToken, authMiddleware } from "../middleware.js";
-import { ROLES } from "../config.js";
+import { ROLES, DEPARTMENTS, ROLE_DEPARTMENTS, employeeDepartmentFor } from "../config.js";
 
 const router = Router();
 
@@ -34,7 +34,8 @@ router.post("/login", async (req, res) => {
     const rows = await query("select * from profiles where email = ?", [email]);
     if (!rows.length) {
       const cur = loginAttempts.get(lockKey);
-      loginAttempts.set(lockKey, { count: (cur?.count || 0) + 1, first: cur?.first || Date.now() });
+      const expired = !cur || Date.now() - cur.first >= LOGIN_LOCK_MS;
+      loginAttempts.set(lockKey, expired ? { count: 1, first: Date.now() } : { count: cur.count + 1, first: cur.first });
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
@@ -42,7 +43,8 @@ router.post("/login", async (req, res) => {
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) {
       const cur = loginAttempts.get(lockKey);
-      loginAttempts.set(lockKey, { count: (cur?.count || 0) + 1, first: cur?.first || Date.now() });
+      const expired = !cur || Date.now() - cur.first >= LOGIN_LOCK_MS;
+      loginAttempts.set(lockKey, expired ? { count: 1, first: Date.now() } : { count: cur.count + 1, first: cur.first });
       return res.status(401).json({ error: "Invalid email or password" });
     }
     if (!user.is_active) return res.status(403).json({ error: "Account is deactivated. Contact admin." });
@@ -61,15 +63,54 @@ router.post("/login", async (req, res) => {
         avatar_url: user.avatar_url,
         client_id: user.client_id,
         branch_id: user.branch_id,
+        department_id: user.department_id,
       },
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error("[Auth]", err);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
   }
 });
 
 router.get("/me", authMiddleware, (req, res) => {
   res.json({ user: req.user });
+});
+
+router.post("/ensure-employee", authMiddleware, async (req, res) => {
+  try {
+    const userName = req.user.full_name || req.user.email;
+    const existing = await query(
+      "select id, full_name from employees where user_id = ? or lower(trim(email)) = lower(trim(?)) limit 1",
+      [req.user.id, req.user.email]
+    );
+    if (existing.length) {
+      const row = existing[0];
+      const storedName = row.full_name;
+      if ((!storedName || storedName === "Unnamed") && userName) {
+        await query("update employees set full_name = ? where id = ?", [userName, row.id]).catch(() => {});
+        return res.json({ employee_id: row.id, full_name: userName });
+      }
+      return res.json({ employee_id: row.id, full_name: storedName || userName });
+    }
+
+    const empId = randomUUID();
+    const cols = ["id", "user_id", "full_name", "email"];
+    const vals = [empId, req.user.id, userName, req.user.email];
+    const empColNames = await query(
+      "select column_name from information_schema.columns where table_schema = database() and table_name = 'employees'"
+    ).then((rows) => rows.map((r) => r.COLUMN_NAME || r.column_name)).catch(() => []);
+    if (empColNames.includes("phone") && req.user.phone) { cols.push("phone"); vals.push(req.user.phone); }
+    if (empColNames.includes("branch_id") && req.user.branch_id) { cols.push("branch_id"); vals.push(req.user.branch_id); }
+    if (empColNames.includes("department") && req.user.department_id) { cols.push("department"); vals.push(employeeDepartmentFor(req.user.department_id)); }
+    await query(
+      `insert into employees (${cols.map((c) => `\`${c}\``).join(", ")}) values (${cols.map(() => "?").join(", ")})`,
+      vals
+    );
+    res.json({ employee_id: empId, full_name: userName });
+  } catch (err) {
+    console.error("[Auth ensure-employee]", err);
+    res.status(500).json({ error: "Could not create employee record" });
+  }
 });
 
 router.post("/create-user", authMiddleware, async (req, res) => {
@@ -84,22 +125,43 @@ router.post("/create-user", authMiddleware, async (req, res) => {
     const role = String(req.body.role || "recruiter");
     const client_id = req.body.client_id ? String(req.body.client_id) : null;
     const branch_id = req.body.branch_id ? String(req.body.branch_id) : null;
+    const requestedDept = req.body.department_id ? String(req.body.department_id) : null;
+    // Owners/directors are global. Everyone else gets the selected department,
+    // or the role's default (e.g. Personal Assistance -> Operations).
+    const department_id = (role === "super_admin" || role === "director" || role === "vendor")
+      ? null
+      : (requestedDept && DEPARTMENTS.includes(requestedDept) ? requestedDept : (ROLE_DEPARTMENTS[role] || null));
 
     if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: "A valid email is required" });
     if (password.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
+    if (password.length > 72) return res.status(400).json({ error: "Password is too long" });
     if (!ROLES.includes(role)) return res.status(400).json({ error: "Invalid role" });
-    if (role === "client" && !client_id) return res.status(400).json({ error: "Company is required for the Client role" });
+    if ((role === "client" || role === "vendor") && !client_id) return res.status(400).json({ error: "Company is required for this role" });
     if (role === "super_admin" && req.user.role !== "super_admin") {
       return res.status(403).json({ error: "Only the Super Admin can create Super Admin accounts" });
     }
     if (role === "director" && !["super_admin", "director"].includes(req.user.role)) {
       return res.status(403).json({ error: "Only the Super Admin or a Director can create Director accounts" });
     }
+    if (role === "franchise_owner" && !["super_admin", "director"].includes(req.user.role)) {
+      return res.status(403).json({ error: "Only the Super Admin or a Director can create Franchise Owner accounts" });
+    }
+    if (requestedDept && !DEPARTMENTS.includes(requestedDept)) {
+      return res.status(400).json({ error: "Invalid department" });
+    }
+    if (branch_id) {
+      const b = await query("select id from branches where id = ? limit 1", [branch_id]);
+      if (!b.length) return res.status(400).json({ error: "Selected branch does not exist" });
+    }
+    if (client_id) {
+      const c = await query("select id from clients where id = ? limit 1", [client_id]);
+      if (!c.length) return res.status(400).json({ error: "Selected company does not exist" });
+    }
 
     let assignBranch = null;
-    if (role === "super_admin") {
+    if (role === "super_admin" || role === "director" || role === "vendor") {
       assignBranch = null;
-    } else if (req.user.role === "super_admin") {
+    } else if (req.user.role === "super_admin" || req.user.role === "director") {
       if (!branch_id) return res.status(400).json({ error: "Branch is required for this role" });
       assignBranch = branch_id;
     } else {
@@ -113,12 +175,45 @@ router.post("/create-user", authMiddleware, async (req, res) => {
     const hash = await bcrypt.hash(password, 10);
     const id = randomUUID();
     await query(
-      "insert into profiles (id, full_name, email, password_hash, role, phone, client_id, branch_id) values (?, ?, ?, ?, ?, ?, ?, ?)",
-      [id, full_name || email, email, hash, role, phone, client_id, assignBranch]
+      "insert into profiles (id, full_name, email, password_hash, role, phone, client_id, branch_id, department_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [id, full_name || email, email, hash, role, phone, client_id, assignBranch, department_id]
     );
+    // Auto-link an employee record so staff can mark attendance/leave on day one.
+    // Skipped for clients and vendors (not staff).
+    if (!["client", "vendor"].includes(role)) {
+      const empCols = await query(
+        "select column_name from information_schema.columns where table_schema = database() and table_name = 'employees'"
+      ).then((rows) => rows.map((r) => r.COLUMN_NAME || r.column_name)).catch(() => []);
+      if (empCols.includes("user_id") && empCols.includes("email")) {
+        const linked = await query(
+          "select id, user_id, photo_url from employees where user_id = ? or lower(trim(email)) = lower(trim(?)) limit 1",
+          [id, email]
+        );
+        if (linked.length && !linked[0].user_id) {
+          await query("update employees set user_id = ? where id = ?", [id, linked[0].id]);
+          // Carry the existing employee photo onto the new profile so the
+          // account shows its picture from the first login.
+          if (linked[0].photo_url) {
+            await query("update profiles set avatar_url = ? where id = ?", [linked[0].photo_url, id]);
+          }
+        } else if (!linked.length) {
+          const empId = randomUUID();
+          const empColsToSet = ["id", "user_id", "full_name", "email"];
+          const empVals = [empId, id, full_name || email, email];
+          if (empCols.includes("phone")) { empColsToSet.push("phone"); empVals.push(phone || null); }
+          if (empCols.includes("branch_id") && assignBranch) { empColsToSet.push("branch_id"); empVals.push(assignBranch); }
+          if (empCols.includes("department") && department_id) { empColsToSet.push("department"); empVals.push(employeeDepartmentFor(department_id)); }
+          await query(
+            `insert into employees (${empColsToSet.map((c) => `\`${c}\``).join(", ")}) values (${empColsToSet.map(() => "?").join(", ")})`,
+            empVals
+          );
+        }
+      }
+    }
     res.status(201).json({ ok: true, id });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error("[Auth]", err);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
   }
 });
 
@@ -129,10 +224,18 @@ router.delete("/users/:id", authMiddleware, async (req, res) => {
     }
     const id = req.params.id;
     if (id === req.user.id) return res.status(400).json({ error: "You cannot delete your own account" });
+    const target = await query("select branch_id, role from profiles where id = ?", [id]);
+    if (!target.length) return res.status(404).json({ error: "User not found" });
+    if (target[0].role === "super_admin" && req.user.role !== "super_admin") {
+      return res.status(403).json({ error: "Only the Super Admin can delete Super Admin accounts" });
+    }
+    if (target[0].role === "director" && req.user.role !== "super_admin") {
+      return res.status(403).json({ error: "Only the Super Admin can delete Director accounts" });
+    }
     if (req.user.role !== "super_admin") {
-      const rows = await query("select branch_id from profiles where id = ?", [id]);
+      const rows = [target[0]];
       if (!rows.length) return res.status(404).json({ error: "User not found" });
-      if (rows[0].branch_id !== req.user.branch_id) {
+      if (!rows[0].branch_id || !req.user.branch_id || rows[0].branch_id !== req.user.branch_id) {
         return res.status(403).json({ error: "You can only manage users in your own branch" });
       }
     }
@@ -140,7 +243,48 @@ router.delete("/users/:id", authMiddleware, async (req, res) => {
     if (!result.affectedRows) return res.status(404).json({ error: "User not found" });
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error("[Auth]", err);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
+});
+
+router.post("/change-password", authMiddleware, async (req, res) => {
+  try {
+    const { user_id, new_password, current_password } = req.body;
+    if (!user_id) return res.status(400).json({ error: "user_id is required" });
+    if (!new_password || new_password.length < 6) return res.status(400).json({ error: "New password must be at least 6 characters" });
+    if (new_password.length > 72) return res.status(400).json({ error: "New password is too long" });
+
+    const isSelf = user_id === req.user.id;
+    const isAdmin = ["super_admin", "director", "hr_manager"].includes(req.user.role);
+
+    if (!isSelf && !isAdmin) return res.status(403).json({ error: "You do not have permission to change other users' passwords" });
+
+    const rows = await query("select id, role, password_hash from profiles where id = ?", [user_id]);
+    if (!rows.length) return res.status(404).json({ error: "User not found" });
+
+    if (!isSelf) {
+      const targetRole = rows[0].role;
+      if (req.user.role === "hr_manager" && ["super_admin", "director"].includes(targetRole)) {
+        return res.status(403).json({ error: "You do not have permission to reset this user's password" });
+      }
+      if (req.user.role === "director" && targetRole === "super_admin") {
+        return res.status(403).json({ error: "Only the Super Admin can reset Super Admin passwords" });
+      }
+    }
+
+    if (isSelf) {
+      if (!current_password) return res.status(400).json({ error: "Current password is required" });
+      const ok = await bcrypt.compare(current_password, rows[0].password_hash);
+      if (!ok) return res.status(401).json({ error: "Current password is incorrect" });
+    }
+
+    const hash = await bcrypt.hash(new_password, 10);
+    await query("update profiles set password_hash = ? where id = ?", [hash, user_id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("[Auth]", err);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
   }
 });
 

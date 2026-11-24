@@ -7,21 +7,25 @@ import { Plus, Phone, Calendar, FileText, Building2, Users, Upload } from "lucid
 
 interface Client {
   id: string; company_name: string; industry: string | null; website: string | null;
-  gst_number: string | null; address: string | null; city: string | null; state: string | null;
+  gst_number: string | null; services: string | null; coordinator_name: string | null;
+  coordinator_contact: string | null; assigned_person: string | null;
+  address: string | null; city: string | null; state: string | null;
   country: string | null; status: string; created_at: string;
 }
 
 const columns: Column<Client>[] = [
   { key: "company_name", label: "Company" }, { key: "industry", label: "Industry" },
-  { key: "city", label: "City" }, { key: "state", label: "State" },
+  { key: "services", label: "Services" }, { key: "coordinator_name", label: "Coordinator" },
+  { key: "coordinator_contact", label: "Coordinator Contact" }, { key: "city", label: "City" },
+  { key: "state", label: "State" }, { key: "assigned_person", label: "Assigned Person" },
   { key: "status", label: "Status", render: (c) => <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${c.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>{c.status}</span> },
   { key: "created_at", label: "Created", render: (c) => new Date(c.created_at).toLocaleDateString() },
 ];
 
-const defaultForm = { company_name: "", industry: "", website: "", gst_number: "", address: "", city: "", state: "", country: "India", status: "active" as const };
+const defaultForm = { company_name: "", industry: "", website: "", gst_number: "", services: "", coordinator_name: "", coordinator_contact: "", assigned_person: "", address: "", city: "", state: "", country: "India", status: "active" as const };
 
 export default function ClientsPage() {
-  const { data, loading, searchQuery, search, fetch, remove, supabase } = useCrud<Client>("clients", ["company_name", "city", "industry"]);
+  const { data, loading, searchQuery, search, fetch, remove, supabase } = useCrud<Client>("clients", ["company_name", "city", "industry", "services", "assigned_person"]);
   const [modalOpen, setModalOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [selected, setSelected] = useState<Client | null>(null);
@@ -42,7 +46,7 @@ export default function ClientsPage() {
   const [subFile, setSubFile] = useState<File | null>(null);
 
   const openAdd = () => { setEditing(null); setForm(defaultForm); setModalOpen(true); };
-  const openEdit = (item: Client) => { setEditing(item); setForm({ company_name: item.company_name, industry: item.industry || "", website: item.website || "", gst_number: item.gst_number || "", address: item.address || "", city: item.city || "", state: item.state || "", country: item.country || "India", status: item.status as any }); setModalOpen(true); };
+  const openEdit = (item: Client) => { setEditing(item); setForm({ company_name: item.company_name, industry: item.industry || "", website: item.website || "", gst_number: item.gst_number || "", services: item.services || "", coordinator_name: item.coordinator_name || "", coordinator_contact: item.coordinator_contact || "", assigned_person: item.assigned_person || "", address: item.address || "", city: item.city || "", state: item.state || "", country: item.country || "India", status: item.status as any }); setModalOpen(true); };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,14 +91,28 @@ export default function ClientsPage() {
     if (table === "client_documents" && subFile) {
       const fileExt = (subFile.name.split(".").pop() || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "file";
       const fileName = `${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
-      uploadFileName = fileName;
-      const { error: uploadError } = await supabase.storage.from("documents").upload(fileName, subFile);
+      const { data: upData, error: uploadError } = await supabase.storage.from("documents").upload(fileName, subFile);
       if (uploadError) { setSubFormError(uploadError.message); setSubmittingSub(false); return; }
-      const { data: { publicUrl } } = supabase.storage.from("documents").getPublicUrl(fileName);
-      subForm.file_url = publicUrl;
+      const storedName = String((upData as any)?.url || "").split("/").pop() || fileName;
+      uploadFileName = storedName;
+      subForm.file_url = (upData as any)?.url || supabase.storage.from("documents").getPublicUrl(fileName).data.publicUrl;
       subForm.file_type = fileExt;
     }
-    const payload = { client_id: selected?.id, ...subForm, followup_date: subForm.followup_date || new Date().toISOString() };
+    if (table === "client_agreements" && subFile) {
+      const fileExt = (subFile.name.split(".").pop() || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "file";
+      const fileName = `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
+      const { data: upDataAgr, error: uploadError } = await supabase.storage.from("documents").upload(fileName, subFile);
+      if (uploadError) { setSubFormError(uploadError.message); setSubmittingSub(false); return; }
+      uploadFileName = String((upDataAgr as any)?.url || "").split("/").pop() || fileName;
+      subForm.document_url = (upDataAgr as any)?.url || supabase.storage.from("documents").getPublicUrl(fileName).data.publicUrl;
+      delete subForm.file_type;
+    }
+    const payload: any = { client_id: selected?.id, ...subForm };
+    if (table === "client_followups") {
+      payload.followup_date = subForm.followup_date || new Date().toISOString();
+    } else {
+      delete payload.followup_date;
+    }
     const { error } = await supabase.from(table).insert([payload]);
     if (error) { if (uploadFileName) await supabase.storage.from("documents").remove([uploadFileName]); setSubFormError(error.message); setSubmittingSub(false); return; }
     setSubmittingSub(false);
@@ -104,7 +122,7 @@ export default function ClientsPage() {
 
   return (
     <>
-      <DataTable title="Client Management" columns={columns} data={data} loading={loading} onAdd={openAdd} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by name, city, industry..." onView={openDetail} onEdit={openEdit} onDelete={handleDelete} />
+      <DataTable title="Client Management" columns={columns} data={data} loading={loading} onAdd={openAdd} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by name, city, industry, services..." onView={openDetail} onEdit={openEdit} onDelete={handleDelete} />
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? "Edit Client" : "Add Client"}>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
@@ -113,6 +131,10 @@ export default function ClientsPage() {
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Website</label><input value={form.website} onChange={(e) => setForm({ ...form, website: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">GST Number</label><input value={form.gst_number} onChange={(e) => setForm({ ...form, gst_number: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Status</label><select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as any })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+            <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Services</label><input value={form.services} onChange={(e) => setForm({ ...form, services: e.target.value })} placeholder="e.g. Recruitment, Staffing, IT Services" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Coordinator Name</label><input value={form.coordinator_name} onChange={(e) => setForm({ ...form, coordinator_name: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Coordinator Contact</label><input value={form.coordinator_contact} onChange={(e) => setForm({ ...form, coordinator_contact: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+            <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Assign Person</label><input value={form.assigned_person} onChange={(e) => setForm({ ...form, assigned_person: e.target.value })} placeholder="Type a person's name" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
             <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Address</label><textarea value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} rows={2} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">City</label><input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">State</label><input value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
@@ -133,7 +155,11 @@ export default function ClientsPage() {
               <div><span className="text-slate-500">GST:</span> <span className="font-medium">{selected.gst_number || "—"}</span></div>
               <div><span className="text-slate-500">Industry:</span> <span className="font-medium">{selected.industry || "—"}</span></div>
               <div><span className="text-slate-500">Status:</span> <span className={`font-medium ${selected.status === "active" ? "text-green-600" : "text-red-600"}`}>{selected.status}</span></div>
-              <div><span className="text-slate-500">Website:</span> <span className="font-medium">{selected.website ? <a href={selected.website} target="_blank" className="text-blue-600 hover:underline">{selected.website}</a> : "—"}</span></div>
+              <div><span className="text-slate-500">Website:</span> <span className="font-medium">{selected.website ? <a href={/^https?:\/\//i.test(selected.website) ? selected.website : `https://${selected.website}`} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">{selected.website}</a> : "—"}</span></div>
+              <div><span className="text-slate-500">Services:</span> <span className="font-medium">{selected.services || "—"}</span></div>
+              <div><span className="text-slate-500">Coordinator:</span> <span className="font-medium">{selected.coordinator_name || "—"}</span></div>
+              <div><span className="text-slate-500">Coordinator Contact:</span> <span className="font-medium">{selected.coordinator_contact || "—"}</span></div>
+              <div><span className="text-slate-500">Assigned Person:</span> <span className="font-medium">{selected.assigned_person || "—"}</span></div>
             </div>
             <div className="flex gap-1 border-b border-slate-200 mb-4">
               {[
@@ -171,7 +197,7 @@ export default function ClientsPage() {
                 {agreements.length === 0 ? <p className="text-sm text-slate-500 text-center py-6">No agreements added yet.</p> : (
                   <div className="space-y-2">{agreements.map((a: any) => (
                     <div key={a.id} className="flex items-center justify-between bg-slate-50 rounded-lg p-3 text-sm">
-                      <div><p className="font-medium text-slate-900">{a.agreement_type || "Agreement"}</p><p className="text-xs text-slate-500">{a.start_date && new Date(a.start_date).toLocaleDateString()} — {a.end_date && new Date(a.end_date).toLocaleDateString()}</p></div>
+                      <div><p className="font-medium text-slate-900">{a.agreement_type || "Agreement"}</p><p className="text-xs text-slate-500">{a.start_date && new Date(a.start_date).toLocaleDateString()} — {a.end_date && new Date(a.end_date).toLocaleDateString()}</p>{a.document_url && <a href={a.document_url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 hover:underline mt-1 inline-block">View File</a>}</div>
                       <div className="text-right">{a.value && <p className="font-medium">₹{Number(a.value).toLocaleString("en-IN")}</p>}<span className={`text-xs px-1.5 py-0.5 rounded-full ${a.status === "open" ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-700"}`}>{a.status}</span></div>
                     </div>
                   ))}</div>
@@ -232,12 +258,20 @@ export default function ClientsPage() {
             </div>
           )}
           {subModal.type === "client_agreements" && (
-            <div className="grid grid-cols-2 gap-4">
-              <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Agreement Type</label><input value={subForm.agreement_type || ""} onChange={(e) => setSubForm({ ...subForm, agreement_type: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-              <div><label className="block text-sm font-medium text-slate-700 mb-1">Start Date</label><input type="date" value={subForm.start_date || ""} onChange={(e) => setSubForm({ ...subForm, start_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-              <div><label className="block text-sm font-medium text-slate-700 mb-1">End Date</label><input type="date" value={subForm.end_date || ""} onChange={(e) => setSubForm({ ...subForm, end_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-              <div><label className="block text-sm font-medium text-slate-700 mb-1">Value</label><input type="number" value={subForm.value || ""} onChange={(e) => setSubForm({ ...subForm, value: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-              <div><label className="block text-sm font-medium text-slate-700 mb-1">Status</label><select value={subForm.status || "open"} onChange={(e) => setSubForm({ ...subForm, status: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"><option value="open">Open</option><option value="closed">Closed</option></select></div>
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Agreement Type</label><input value={subForm.agreement_type || ""} onChange={(e) => setSubForm({ ...subForm, agreement_type: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+                <div><label className="block text-sm font-medium text-slate-700 mb-1">Start Date</label><input type="date" value={subForm.start_date || ""} onChange={(e) => setSubForm({ ...subForm, start_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+                <div><label className="block text-sm font-medium text-slate-700 mb-1">End Date</label><input type="date" value={subForm.end_date || ""} onChange={(e) => setSubForm({ ...subForm, end_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+                <div><label className="block text-sm font-medium text-slate-700 mb-1">Value</label><input type="number" value={subForm.value || ""} onChange={(e) => setSubForm({ ...subForm, value: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
+                <div><label className="block text-sm font-medium text-slate-700 mb-1">Status</label><select value={subForm.status || "open"} onChange={(e) => setSubForm({ ...subForm, status: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"><option value="open">Open</option><option value="closed">Closed</option></select></div>
+              </div>
+              <div><label className="block text-sm font-medium text-slate-700 mb-1">Agreement File</label>
+                <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-lg p-4 cursor-pointer hover:border-blue-400 transition">
+                  <Upload size={18} className="text-slate-400" /><span className="text-sm text-slate-500">{subFile ? subFile.name : "Choose file (PDF, DOC, Image)"}</span>
+                  <input type="file" className="hidden" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" onChange={(e) => setSubFile(e.target.files?.[0] || null)} />
+                </label>
+              </div>
             </div>
           )}
           {subModal.type === "client_followups" && (

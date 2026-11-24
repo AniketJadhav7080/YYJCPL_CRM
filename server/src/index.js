@@ -3,15 +3,18 @@ import cors from "cors";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
-import "dotenv/config";
+import dotenv from "dotenv";
 import authRouter from "./routes/auth.js";
 import uploadRouter from "./routes/upload.js";
+import attendanceRouter from "./routes/attendance.js";
 import { crudRouter } from "./routes/crud.js";
 import { TABLES } from "./config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 
 const app = express();
+app.set("trust proxy", 1);
 const corsOrigins = (process.env.CORS_ORIGIN || "").split(",").map((s) => s.trim()).filter(Boolean);
 app.use(cors({ origin: corsOrigins.length ? corsOrigins : false }));
 app.use((req, res, next) => {
@@ -26,6 +29,7 @@ app.get("/api/health", (req, res) => res.json({ ok: true }));
 
 app.use("/api/auth", authRouter);
 app.use("/api/upload", uploadRouter);
+app.use("/api/attendance", attendanceRouter);
 
 for (const table of Object.keys(TABLES)) {
   app.use(`/api/${table}`, crudRouter(table));
@@ -42,8 +46,8 @@ if (fs.existsSync(distDir)) {
 const port = Number(process.env.PORT || 3000);
 app.use((err, req, res, _next) => {
   console.error(err);
-  res.status(err.status || 500).json({ error: err.message || "Internal server error" });
+  res.status(err.status || 500).json({ error: err.status ? err.message : "Something went wrong. Please try again." });
 });
-app.listen(port, () => {
-  console.log(`YYJCPL CRM API listening on http://localhost:${port}`);
+app.listen(port, "127.0.0.1", () => {
+  console.log(`YYJCPL CRM API listening on http://127.0.0.1:${port}`);
 });

@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
+import { useLocation } from "react-router-dom";
 import DataTable, { type Column } from "../../components/DataTable";
 import Modal from "../../components/Modal";
+import Panel from "../../components/Panel";
 import { useCrud } from "../../lib/useCrud";
 import { Users, GraduationCap, Plus } from "lucide-react";
 
@@ -19,6 +21,7 @@ const columns: Column<Franchise>[] = [
 const defaultForm = { franchise_name: "", owner_name: "", email: "", phone: "", city: "", state: "", commission_rate: "", status: "active" as const };
 
 export default function FranchisePage() {
+  const { pathname } = useLocation();
   const { data, loading, searchQuery, search, fetch, remove, supabase } = useCrud<Franchise>("franchises", ["franchise_name", "owner_name", "city"]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Franchise | null>(null);
@@ -31,10 +34,11 @@ export default function FranchisePage() {
   const [subModal, setSubModal] = useState(false);
   const [subModalType, setSubModalType] = useState("");
   const [subForm, setSubForm] = useState<any>({});
+  const [subFormError, setSubFormError] = useState<string | null>(null);
   const [submittingSub, setSubmittingSub] = useState(false);
   const [franchises, setFranchises] = useState<{ id: string; franchise_name: string }[]>([]);
 
-  useEffect(() => { supabase.from("franchises").select("id, franchise_name").then(({ data: d }) => { if (d) setFranchises(d); }, () => {}); }, []);
+  useEffect(() => { supabase.from("franchises").select("id, franchise_name").then(({ data: d }) => { if (d) setFranchises(d); }, () => {}); }, [pathname]);
 
   const openAdd = () => { setEditing(null); setForm(defaultForm); setModalOpen(true); };
   const openEdit = (item: Franchise) => { setEditing(item); setForm({ franchise_name: item.franchise_name, owner_name: item.owner_name || "", email: item.email || "", phone: item.phone || "", city: item.city || "", state: (item as any).state || "", commission_rate: item.commission_rate?.toString() || "", status: item.status as any }); setModalOpen(true); };
@@ -51,16 +55,18 @@ export default function FranchisePage() {
 
   const loadTab = async (tab: string) => {
     setActiveTab(tab);
-    if (tab === "leads") { const { data: d } = await supabase.from("franchise_leads").select("*").order("created_at", { ascending: false }); if (d) setLeads(d); }
-    if (tab === "training") { const { data: d } = await supabase.from("franchise_trainings").select("*").order("created_at", { ascending: false }); if (d) setTrainings(d); }
+    try {
+      if (tab === "leads") { const { data: d } = await supabase.from("franchise_leads").select("*").order("created_at", { ascending: false }); if (d) setLeads(d); }
+      if (tab === "training") { const { data: d } = await supabase.from("franchise_trainings").select("*").order("created_at", { ascending: false }); if (d) setTrainings(d); }
+    } catch (err) { console.error("Failed to load tab:", err); }
   };
 
   const handleSubSubmit = async (e: React.FormEvent) => {
-    e.preventDefault(); setSubmittingSub(true);
+    e.preventDefault(); setSubmittingSub(true); setSubFormError(null);
     const table = subModalType === "leads" ? "franchise_leads" : "franchise_trainings";
     const { error } = await supabase.from(table).insert([subForm]);
-    if (error) { console.error(error.message); setSubmittingSub(false); return; }
-    setSubmittingSub(false); setSubModal(false); setSubForm({}); loadTab(subModalType);
+    if (error) { setSubFormError(error.message); setSubmittingSub(false); return; }
+    setSubmittingSub(false); setSubModal(false); setSubForm({}); setSubFormError(null); loadTab(subModalType);
   };
 
   return (
@@ -71,11 +77,10 @@ export default function FranchisePage() {
         <button onClick={() => loadTab("training")} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${activeTab === "training" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-700 border-slate-200"}`}><GraduationCap size={15} /> Training</button>
       </div>
       {activeTab === "leads" && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm mb-6">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-            <h2 className="font-semibold text-slate-900">Franchise Leads</h2>
-            <button onClick={() => { setSubModal(true); setSubModalType("leads"); setSubForm({ franchise_id: "", lead_name: "", contact: "", status: "new" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> Add Lead</button>
-          </div>
+        <Panel
+          title="Franchise Leads"
+          action={<button onClick={() => { setSubModal(true); setSubModalType("leads"); setSubForm({ franchise_id: "", lead_name: "", contact: "", status: "new" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> Add Lead</button>}
+        >
           {leads.length === 0 ? <p className="text-sm text-slate-500 text-center py-8">No leads.</p> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -91,14 +96,13 @@ export default function FranchisePage() {
               </table>
             </div>
           )}
-        </div>
+        </Panel>
       )}
       {activeTab === "training" && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm mb-6">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-            <h2 className="font-semibold text-slate-900">Training Programs</h2>
-            <button onClick={() => { setSubModal(true); setSubModalType("training"); setSubForm({ franchise_id: "", training_name: "", description: "", scheduled_date: "" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> Add Training</button>
-          </div>
+        <Panel
+          title="Training Programs"
+          action={<button onClick={() => { setSubModal(true); setSubModalType("training"); setSubForm({ franchise_id: "", training_name: "", description: "", scheduled_date: "" }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><Plus size={14} /> Add Training</button>}
+        >
           {trainings.length === 0 ? <p className="text-sm text-slate-500 text-center py-8">No training programs.</p> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -114,7 +118,7 @@ export default function FranchisePage() {
               </table>
             </div>
           )}
-        </div>
+        </Panel>
       )}
       {activeTab === "franchises" && <DataTable title="Franchise Panel" columns={columns} data={data} loading={loading} onAdd={openAdd} searchQuery={searchQuery} onSearchChange={search} searchPlaceholder="Search by name, owner, city..." onEdit={openEdit} onDelete={handleDelete} />}
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? "Edit Franchise" : "Add Franchise"}>
@@ -135,8 +139,9 @@ export default function FranchisePage() {
           </div>
         </form>
       </Modal>
-      <Modal open={subModal} onClose={() => { setSubModal(false); setSubForm({}); }} title={`Add ${subModalType === "leads" ? "Franchise Lead" : "Training Program"}`}>
+      <Modal open={subModal} onClose={() => { setSubModal(false); setSubForm({}); setSubFormError(null); }} title={`Add ${subModalType === "leads" ? "Franchise Lead" : "Training Program"}`}>
         <form onSubmit={handleSubSubmit} className="space-y-4">
+          {subFormError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{subFormError}</div>}
           {subModalType === "leads" && (
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Lead Name *</label><input required value={subForm.lead_name || ""} onChange={(e) => setSubForm({ ...subForm, lead_name: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
