@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus, Check, X, Wallet, CalendarRange } from "lucide-react";
+import { Plus, Check, X, Wallet, CalendarRange, Pencil, Trash2 } from "lucide-react";
 import Panel from "../../../components/Panel";
 import Modal from "../../../components/Modal";
 import Avatar from "../../../components/Avatar";
 import { api, fmtDate, loadEmployees, type Employee } from "../../../lib/attendanceApi";
+import { useAuth } from "../../../contexts/AuthContext";
 
 interface LeaveBalance { leave_type: string; entitled: number; used: number; leave_year: string; }
 interface Leave {
@@ -13,6 +14,9 @@ interface Leave {
 }
 
 export default function LeavesTab({ isHr }: { isHr: boolean }) {
+  const { role } = useAuth();
+  // The client asked for edit/delete on leave records for HR and the Owner.
+  const canManage = role === "super_admin" || role === "hr_manager";
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [leaves, setLeaves] = useState<Leave[]>([]);
   const [pending, setPending] = useState<Leave[]>([]);
@@ -28,6 +32,10 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
   const [form, setForm] = useState({ employee_id: "", leave_type: "casual", from_date: "", to_date: "", reason: "" });
   const [filterEmp, setFilterEmp] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
+  const [editLeave, setEditLeave] = useState<Leave | null>(null);
+  const [editForm, setEditForm] = useState({ leave_type: "casual", from_date: "", to_date: "", reason: "", status: "pending" });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const empName = (id: string) => employees.find((e) => e.id === id)?.full_name || "Employee";
   const empPhoto = (id: string) => employees.find((e) => e.id === id)?.photo_url || null;
@@ -94,6 +102,44 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
   const filtered = leaves.filter((l) =>
     (!filterEmp || l.employee_id === filterEmp) && (!filterStatus || l.status === filterStatus)
   );
+
+  const openEdit = (l: Leave) => {
+    setEditLeave(l);
+    setEditForm({
+      leave_type: l.leave_type,
+      from_date: String(l.from_date).slice(0, 10),
+      to_date: String(l.to_date).slice(0, 10),
+      reason: l.reason || "",
+      status: l.status,
+    });
+    setNotice(null); setError(null);
+  };
+
+  const submitEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editLeave) return;
+    setSavingEdit(true); setError(null);
+    try {
+      await api(`/api/attendance/leaves/${editLeave.id}`, { method: "PATCH", body: JSON.stringify(editForm) });
+      setNotice("Leave record updated.");
+      setEditLeave(null);
+      await load();
+      await loadBalances();
+    } catch (err: any) { setError(err.message); }
+    setSavingEdit(false);
+  };
+
+  const removeLeave = async (l: Leave) => {
+    if (!confirm(`Delete the ${l.leave_type} leave for ${empName(l.employee_id)} (${fmtDate(l.from_date)} → ${fmtDate(l.to_date)})? Approved days will be returned to the employee's balance.`)) return;
+    setDeletingId(l.id); setError(null);
+    try {
+      await api(`/api/attendance/leaves/${l.id}`, { method: "DELETE" });
+      setNotice("Leave record deleted.");
+      await load();
+      await loadBalances();
+    } catch (err: any) { setError(err.message); }
+    setDeletingId(null);
+  };
 
   return (
     <div className="space-y-6">
@@ -183,7 +229,7 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead><tr className="border-b border-slate-100">{["Employee", "Type", "From", "To", "Days", "Reason", "Approval", "Status"].map((h) => <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>)}</tr></thead>
+              <thead><tr className="border-b border-slate-100">{["Employee", "Type", "From", "To", "Days", "Reason", "Approval", "Status", ...(canManage ? ["Actions"] : [])].map((h) => <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>)}</tr></thead>
               <tbody>{filtered.map((l) => (
                 <tr key={l.id} className="border-b border-slate-50 hover:bg-slate-50">
                   <td className="px-4 py-3"><div className="flex items-center gap-2.5"><Avatar src={empPhoto(l.employee_id)} name={empName(l.employee_id)} size={28} /><span className="font-medium whitespace-nowrap">{empName(l.employee_id)}</span></div></td>
@@ -194,6 +240,14 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
                   <td className="px-4 py-3 text-slate-500 max-w-52 truncate" title={l.reason || ""}>{l.reason || "—"}</td>
                   <td className="px-4 py-3 text-xs text-slate-500">{l.team_leader_id ? `TL: ${l.team_leader_status?.replace(/_/g, " ") || "pending"}` : "Direct to HR"}</td>
                   <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-xs font-medium ${l.status === "approved" ? "bg-green-100 text-green-700" : l.status === "rejected" ? "bg-red-100 text-red-700" : l.status === "cancelled" ? "bg-slate-100 text-slate-600" : "bg-amber-100 text-amber-700"}`}>{l.status}</span></td>
+                  {canManage && (
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        <button onClick={() => openEdit(l)} className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition cursor-pointer" title="Edit leave"><Pencil size={14} /></button>
+                        <button onClick={() => removeLeave(l)} disabled={deletingId === l.id} className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer disabled:opacity-40" title="Delete leave"><Trash2 size={14} /></button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}</tbody>
             </table>
@@ -239,6 +293,50 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition cursor-pointer">Cancel</button>
             <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition cursor-pointer">{saving ? "Submitting..." : "Submit Request"}</button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={!!editLeave} onClose={() => setEditLeave(null)} title="Edit Leave Record">
+        <form onSubmit={submitEdit} className="space-y-4">
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700">
+            <span className="font-medium">{editLeave ? empName(editLeave.employee_id) : ""}</span>
+            <span className="text-slate-400"> · changing approved leave adjusts the balance automatically.</span>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Leave Type</label>
+            <select value={editForm.leave_type} onChange={(e) => setEditForm({ ...editForm, leave_type: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="casual">Casual leave (12 / year)</option>
+              <option value="medical">Medical leave (12 / year)</option>
+              <option value="unpaid">Unpaid (LWP)</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">From *</label>
+              <input required type="date" value={editForm.from_date} onChange={(e) => setEditForm({ ...editForm, from_date: e.target.value, to_date: editForm.to_date && editForm.to_date < e.target.value ? e.target.value : editForm.to_date })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">To *</label>
+              <input required type="date" min={editForm.from_date} value={editForm.to_date} onChange={(e) => setEditForm({ ...editForm, to_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Reason</label>
+            <textarea rows={3} value={editForm.reason} onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Status</label>
+            <select value={editForm.status} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="pending">Pending</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+          {error && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{error}</div>}
+          <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+            <button type="button" onClick={() => setEditLeave(null)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition cursor-pointer">Cancel</button>
+            <button type="submit" disabled={savingEdit} className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition cursor-pointer">{savingEdit ? "Saving..." : "Save Changes"}</button>
           </div>
         </form>
       </Modal>

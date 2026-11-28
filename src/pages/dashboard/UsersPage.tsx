@@ -3,14 +3,19 @@ import Modal from "../../components/Modal";
 import Avatar from "../../components/Avatar";
 import { supabase, API_BASE } from "../../lib/supabase/client";
 import { USER_ROLES, type UserRole } from "../../lib/types";
-import { DEPARTMENTS, deptLabel, defaultDeptForRole } from "../../contexts/DepartmentContext";
+import { DEPARTMENTS, defaultDeptForRole } from "../../contexts/DepartmentContext";
 import { Shield, Plus, Search, MapPin, Key, Eye, EyeOff } from "lucide-react";
 
 interface Profile {
   id: string; email: string | null; full_name: string | null; role: UserRole | null;
+  role_label?: string | null;
   phone: string | null; is_active: boolean; created_at: string; branch_id: string | null;
   avatar_url: string | null; department_id: string | null;
 }
+
+interface CustomRole { id: string; label: string; base_role: UserRole; }
+interface DeptOption { id: string; label: string; }
+interface RoleChoice { pick: string; label: string; role: UserRole; roleLabel: string | null; }
 
 export default function UsersPage() {
   const [data, setData] = useState<Profile[]>([]);
@@ -37,6 +42,19 @@ export default function UsersPage() {
   const [pwError, setPwError] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [showPw, setShowPw] = useState({ current: false, new: false, confirm: false });
+  const [customRoles, setCustomRoles] = useState<CustomRole[]>([]);
+  const [deptOptions, setDeptOptions] = useState<DeptOption[]>(DEPARTMENTS.map((d) => ({ id: d.id, label: d.label })));
+  const [createRolePick, setCreateRolePick] = useState("base:recruiter");
+  const [editRolePick, setEditRolePick] = useState("base:recruiter");
+  const [newRoleLabel, setNewRoleLabel] = useState<string | null>(null);
+  const [addRoleOpen, setAddRoleOpen] = useState(false);
+  const [newRoleName, setNewRoleName] = useState("");
+  const [newRoleBase, setNewRoleBase] = useState<UserRole>("recruiter");
+  const [addDeptOpen, setAddDeptOpen] = useState(false);
+  const [newDeptName, setNewDeptName] = useState("");
+  const [addBranchOpen, setAddBranchOpen] = useState(false);
+  const [newBranchName, setNewBranchName] = useState("");
+  const [optionSaving, setOptionSaving] = useState(false);
   const filtered = useMemo(() => {
     if (!searchQuery) return data;
     const q = searchQuery.toLowerCase();
@@ -53,8 +71,24 @@ export default function UsersPage() {
     setLoading(false);
   };
 
+  // Load the roles / departments / branches that HR & the Owner manage. The
+  // static departments are kept as a fallback so the form always works.
+  const loadOptions = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const res = await fetch(`${API_BASE}/api/auth/options`, { headers: { Authorization: `Bearer ${session.access_token}` } });
+      if (!res.ok) return;
+      const j = await res.json();
+      if (Array.isArray(j.roles)) setCustomRoles(j.roles);
+      if (Array.isArray(j.departments) && j.departments.length) setDeptOptions(j.departments);
+      if (Array.isArray(j.branches)) setBranches(j.branches.map((b: any) => ({ id: b.id, name: b.name })));
+    } catch { /* keep fallbacks */ }
+  };
+
   useEffect(() => {
     loadUsers();
+    loadOptions();
     supabase.from("clients").select("id, company_name").order("company_name").then(({ data: d }) => { if (d) setClients(d); }, () => {});
     supabase.from("branches").select("id, name").order("name").then(({ data: d }) => { if (d) setBranches(d); }, () => {});
     supabase.from("employees").select("user_id, email, photo_url, full_name").then(({ data: d }) => { if (d) setEmployees(d); }, () => {});
@@ -98,11 +132,78 @@ export default function UsersPage() {
     return USER_ROLES.filter((r) => !["super_admin", "director", "franchise_owner"].includes(r.value));
   }, [currentRole]);
 
+  // Existing base roles + any custom roles HR/Owner added. A custom role keeps
+  // its own label but uses its base role's permissions.
+  const roleChoices = useMemo<RoleChoice[]>(() => {
+    const baseLabel = (v: string) => USER_ROLES.find((r) => r.value === v)?.label || v;
+    const base: RoleChoice[] = allowedRoles.map((r) => ({ pick: `base:${r.value}`, label: r.label, role: r.value, roleLabel: null }));
+    const custom: RoleChoice[] = customRoles
+      .filter((c) => allowedRoles.some((r) => r.value === c.base_role))
+      .map((c) => ({ pick: `custom:${c.id}`, label: `${c.label} (${baseLabel(c.base_role)})`, role: c.base_role, roleLabel: c.label }));
+    return [...base, ...custom];
+  }, [allowedRoles, customRoles]);
+
+  const postOption = async (path: string, body: Record<string, any>) => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw new Error("Not signed in");
+    const res = await fetch(`${API_BASE}/api/auth/options/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify(body),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j?.error || "Could not save");
+    return j;
+  };
+
+  const addRoleOption = async () => {
+    if (!newRoleName.trim()) { setFormError("Enter a role name"); return; }
+    setFormError(null); setOptionSaving(true);
+    try {
+      const j = await postOption("role", { label: newRoleName.trim(), base_role: newRoleBase });
+      await loadOptions();
+      const base = (j?.role?.base_role || newRoleBase) as UserRole;
+      setNewRoleLabel(j?.role?.label || newRoleName.trim());
+      setCreateForm((f) => ({ ...f, role: base }));
+      setCreateRolePick(`custom:${j?.role?.id}`);
+      setNewRoleName(""); setAddRoleOpen(false);
+    } catch (e: any) { setFormError(e?.message || "Could not add role"); }
+    setOptionSaving(false);
+  };
+
+  const addDepartmentOption = async () => {
+    if (!newDeptName.trim()) { setFormError("Enter a department name"); return; }
+    setFormError(null); setOptionSaving(true);
+    try {
+      const j = await postOption("department", { label: newDeptName.trim() });
+      await loadOptions();
+      const id = j?.department?.id;
+      setCreateForm((f) => ({ ...f, department_id: id }));
+      setNewDept(id); // keep the Change Role dialog in step when used there
+      setNewDeptName(""); setAddDeptOpen(false);
+    } catch (e: any) { setFormError(e?.message || "Could not add department"); }
+    setOptionSaving(false);
+  };
+
+  const addBranchOption = async () => {
+    if (!newBranchName.trim()) { setFormError("Enter a branch name"); return; }
+    setFormError(null); setOptionSaving(true);
+    try {
+      const j = await postOption("branch", { name: newBranchName.trim() });
+      await loadOptions();
+      const id = j?.branch?.id;
+      setCreateForm((f) => ({ ...f, branch_id: id }));
+      setNewBranch(id);
+      setNewBranchName(""); setAddBranchOpen(false);
+    } catch (e: any) { setFormError(e?.message || "Could not add branch"); }
+    setOptionSaving(false);
+  };
+
   const updateRole = async () => {
     if (!selected) return;
     const dept = newRole === "super_admin" || newRole === "director" ? null : (newDept || null);
     const branch = newRole === "super_admin" || newRole === "director" ? null : (newBranch || null);
-    const { error } = await supabase.from("profiles").update({ role: newRole, department_id: dept, branch_id: branch }).eq("id", selected.id);
+    const { error } = await supabase.from("profiles").update({ role: newRole, role_label: newRoleLabel, department_id: dept, branch_id: branch }).eq("id", selected.id);
     if (error) {
       const status = (error as any)?.status;
       if (status === 401 || status === 403) {
@@ -132,7 +233,7 @@ export default function UsersPage() {
     }
     // Keep the linked employee record's HR-facing department in step with the
     // login account (employees.department stores the readable label).
-    const empDept = deptLabel(dept) || null;
+    const empDept = deptOptions.find((d) => d.id === dept)?.label || null;
     await supabase.from("employees").update({ department: empDept }).eq("user_id", selected.id);
     if (selected.email) {
       const { data: empByEmail } = await supabase.from("employees").select("id").eq("email", selected.email).limit(1);
@@ -229,7 +330,7 @@ export default function UsersPage() {
                         profile.role === "it_team" ? "bg-cyan-100 text-cyan-700" : profile.role === "personal_assistant" ? "bg-amber-100 text-amber-700" :
                         profile.role === "operational_executive" ? "bg-lime-100 text-lime-700" :
                         "bg-slate-100 text-slate-700"}`}>
-                        <Shield size={11} /> {profile.role?.replace("_", " ") || "unassigned"}
+                        <Shield size={11} /> {(profile.role_label || profile.role)?.replace(/_/g, " ") || "unassigned"}
                       </span>
                     </td>
                     <td className="px-4 py-3">
@@ -252,7 +353,16 @@ export default function UsersPage() {
                     <td className="px-4 py-3 text-slate-500">{new Date(profile.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        {isSuperAdmin && <button onClick={() => { setSelected(profile); setNewRole(profile.role || "recruiter"); setNewDept(profile.department_id || ""); setNewBranch(profile.branch_id || ""); setEditModal(true); }} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">Change Role</button>}
+                        {isSuperAdmin && <button onClick={() => {
+                          const match = profile.role_label ? customRoles.find((c) => c.label === profile.role_label && c.base_role === profile.role) : null;
+                          setSelected(profile);
+                          setNewRole(profile.role || "recruiter");
+                          setNewRoleLabel(profile.role_label || null);
+                          setEditRolePick(match ? `custom:${match.id}` : `base:${profile.role || "recruiter"}`);
+                          setNewDept(profile.department_id || "");
+                          setNewBranch(profile.branch_id || "");
+                          setEditModal(true);
+                        }} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">Change Role</button>}
                         {isSuperAdmin && <button onClick={() => { setPwTarget(profile); setPwForm({ current_password: "", new_password: "", confirm_password: "" }); setPwError(null); setShowPw({ current: false, new: false, confirm: false }); setPwModal(true); }} className="flex items-center gap-1 text-xs text-amber-600 hover:text-amber-800 font-medium cursor-pointer"><Key size={12} /> Password</button>}
                         {canToggleActive && <button onClick={() => toggleActive(profile)} className={`text-xs font-medium cursor-pointer ${profile.is_active ? "text-red-600 hover:text-red-800" : "text-green-600 hover:text-green-800"}`}>{profile.is_active ? "Deactivate" : "Activate"}</button>}
                         {canDelete && <button onClick={() => handleDelete(profile)} className="text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer">Delete</button>}
@@ -268,8 +378,17 @@ export default function UsersPage() {
       <Modal open={editModal} onClose={() => setEditModal(false)} title={`Change Role — ${selected?.full_name || selected?.email}`}>
         <div className="space-y-5">
           <div><label className="block text-sm font-medium text-slate-700 mb-2">Select Role</label>
-            <select value={newRole} onChange={(e) => { const r = e.target.value as UserRole; setNewRole(r); setNewDept(r === "super_admin" || r === "director" ? "" : (defaultDeptForRole(r) || "")); }} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
-              {allowedRoles.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
+            <select value={editRolePick} onChange={(e) => {
+              const pick = e.target.value;
+              const choice = roleChoices.find((c) => c.pick === pick);
+              setEditRolePick(pick);
+              if (choice) {
+                setNewRole(choice.role);
+                setNewRoleLabel(choice.roleLabel);
+                setNewDept(choice.role === "super_admin" || choice.role === "director" ? "" : (defaultDeptForRole(choice.role) || ""));
+              }
+            }} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+              {roleChoices.map((c) => (<option key={c.pick} value={c.pick}>{c.label}</option>))}
             </select>
           </div>
           {newRole !== "super_admin" && newRole !== "director" && (
@@ -285,7 +404,7 @@ export default function UsersPage() {
             <div><label className="block text-sm font-medium text-slate-700 mb-2">Department</label>
               <select value={newDept} onChange={(e) => setNewDept(e.target.value)} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
                 <option value="">Select Department</option>
-                {DEPARTMENTS.map((d) => (<option key={d.id} value={d.id}>{d.label}</option>))}
+                {deptOptions.map((d) => (<option key={d.id} value={d.id}>{d.label}</option>))}
               </select>
               <p className="text-xs text-slate-400 mt-1.5">The user will only see this department's data after logging in.</p>
             </div>
@@ -305,10 +424,16 @@ export default function UsersPage() {
             const { data: { session } } = await supabase.auth.getSession();
             if (!session) throw new Error("Not signed in");
             if (createForm.password.length < 6) throw new Error("Password must be at least 6 characters");
-            if ((isSuperAdmin || currentRole === "director") && createForm.role !== "super_admin" && !createForm.branch_id) throw new Error("Select a branch for this user");
+            const chosen = roleChoices.find((c) => c.pick === createRolePick);
+            const role = chosen?.role || createForm.role;
+            const role_label = chosen?.roleLabel ?? null;
+            const canAssignBranch = isSuperAdmin || currentRole === "director" || currentRole === "hr_manager";
+            if (canAssignBranch && role !== "super_admin" && !createForm.branch_id) throw new Error("Select a branch for this user");
             const payload = {
               ...createForm,
-              ...((isSuperAdmin || currentRole === "director") ? {} : { branch_id: undefined }),
+              role,
+              role_label,
+              ...(canAssignBranch ? {} : { branch_id: undefined }),
             };
             const res = await fetch(`${API_BASE}/api/auth/create-user`, {
               method: "POST",
@@ -320,6 +445,8 @@ export default function UsersPage() {
             alert("Account created successfully");
             setCreateModal(false);
             setCreateForm({ email: "", password: "", full_name: "", phone: "", role: "recruiter", client_id: "", branch_id: "", department_id: defaultDeptForRole("recruiter") || "" });
+            setCreateRolePick("base:recruiter");
+            setNewRoleLabel(null);
             await loadUsers();
           } catch (err: any) { setFormError(err?.message || "Error"); }
           setCreating(false);
@@ -328,15 +455,55 @@ export default function UsersPage() {
           <div><label className="block text-sm font-medium text-slate-700 mb-1">Password *</label><input required type="password" value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
           <div><label className="block text-sm font-medium text-slate-700 mb-1">Full Name</label><input value={createForm.full_name} onChange={(e) => setCreateForm({ ...createForm, full_name: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
           <div><label className="block text-sm font-medium text-slate-700 mb-1">Phone</label><input value={createForm.phone} onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
-          <div><label className="block text-sm font-medium text-slate-700 mb-1">Role *</label><select value={createForm.role} onChange={(e) => { const r = e.target.value as UserRole; setCreateForm({ ...createForm, role: r, client_id: "", department_id: defaultDeptForRole(r) || "" }); }} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
-            {allowedRoles.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
-          </select></div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-sm font-medium text-slate-700">Role *</label>
+              <button type="button" onClick={() => setAddRoleOpen((o) => !o)} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">+ Add role</button>
+            </div>
+            <select value={createRolePick} onChange={(e) => {
+              const pick = e.target.value;
+              const choice = roleChoices.find((c) => c.pick === pick);
+              setCreateRolePick(pick);
+              if (choice) {
+                setNewRoleLabel(choice.roleLabel);
+                setCreateForm({ ...createForm, role: choice.role, client_id: "", department_id: defaultDeptForRole(choice.role) || "" });
+              }
+            }} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
+              {roleChoices.map((c) => (<option key={c.pick} value={c.pick}>{c.label}</option>))}
+            </select>
+            {addRoleOpen && (
+              <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                <input value={newRoleName} onChange={(e) => setNewRoleName(e.target.value)} placeholder="New role name (e.g. Branch Manager)" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+                <select value={newRoleBase} onChange={(e) => setNewRoleBase(e.target.value as UserRole)} className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
+                  {allowedRoles.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
+                </select>
+                <p className="text-[11px] text-slate-500">The new role gets the same access as the base role you choose.</p>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setAddRoleOpen(false)} className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer">Cancel</button>
+                  <button type="button" disabled={optionSaving} onClick={addRoleOption} className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 cursor-pointer">{optionSaving ? "Adding..." : "Add role"}</button>
+                </div>
+              </div>
+            )}
+          </div>
           {createForm.role !== "super_admin" && createForm.role !== "director" && createForm.role !== "client" && (
-            <div><label className="block text-sm font-medium text-slate-700 mb-1">Department</label>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-sm font-medium text-slate-700">Department</label>
+                <button type="button" onClick={() => setAddDeptOpen((o) => !o)} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">+ Add department</button>
+              </div>
               <select value={createForm.department_id} onChange={(e) => setCreateForm({ ...createForm, department_id: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="">Select Department</option>
-                {DEPARTMENTS.map((d) => (<option key={d.id} value={d.id}>{d.label}</option>))}
+                {deptOptions.map((d) => (<option key={d.id} value={d.id}>{d.label}</option>))}
               </select>
+              {addDeptOpen && (
+                <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                  <input value={newDeptName} onChange={(e) => setNewDeptName(e.target.value)} placeholder="New department name" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setAddDeptOpen(false)} className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer">Cancel</button>
+                    <button type="button" disabled={optionSaving} onClick={addDepartmentOption} className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 cursor-pointer">{optionSaving ? "Adding..." : "Add department"}</button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {createForm.role === "client" && (
@@ -347,15 +514,28 @@ export default function UsersPage() {
               </select>
             </div>
           )}
-          {(isSuperAdmin || currentRole === "director") && createForm.role !== "super_admin" && (
-            <div><label className="block text-sm font-medium text-slate-700 mb-1">Branch *</label>
+          {(isSuperAdmin || currentRole === "director" || currentRole === "hr_manager") && createForm.role !== "super_admin" && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-sm font-medium text-slate-700">Branch *</label>
+                <button type="button" onClick={() => setAddBranchOpen((o) => !o)} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">+ Add branch</button>
+              </div>
               <select required value={createForm.branch_id} onChange={(e) => setCreateForm({ ...createForm, branch_id: e.target.value })} className="w-full px-3 py-2.5 bg-white text-gray-900 border border-slate-400 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="">Select Branch</option>
                 {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
               </select>
+              {addBranchOpen && (
+                <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                  <input value={newBranchName} onChange={(e) => setNewBranchName(e.target.value)} placeholder="New branch name" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setAddBranchOpen(false)} className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer">Cancel</button>
+                    <button type="button" disabled={optionSaving} onClick={addBranchOption} className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 cursor-pointer">{optionSaving ? "Adding..." : "Add branch"}</button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
-          {!isSuperAdmin && currentRole !== "director" && currentUserBranch && (
+          {!isSuperAdmin && currentRole !== "director" && currentRole !== "hr_manager" && currentUserBranch && (
             <p className="text-xs text-slate-500">New account will join your branch: {branchMap[currentUserBranch] || currentUserBranch}</p>
           )}
           {formError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{formError}</div>}

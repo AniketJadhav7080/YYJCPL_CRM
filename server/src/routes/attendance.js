@@ -994,6 +994,103 @@ router.post("/leaves/:id/review", async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// HR/Owner leave corrections (edit / delete). Balances and the ledger are
+// adjusted so approved days are refunded or re-applied correctly.
+// ---------------------------------------------------------------------------
+const LEAVE_MANAGE_ROLES = new Set(["super_admin", "hr_manager"]);
+
+router.patch("/leaves/:id", async (req, res) => {
+  try {
+    if (!LEAVE_MANAGE_ROLES.has(req.user.role)) return res.status(403).json({ error: "Only HR or the Owner can edit leave records" });
+    const rows = await query("select * from employee_leaves where id = ? limit 1", [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: "Leave record not found" });
+    const lv = rows[0];
+    const settings = await getSettings();
+    const b = req.body || {};
+
+    const from = String(b.from_date ?? lv.from_date).slice(0, 10);
+    const to = String(b.to_date ?? lv.to_date).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return res.status(400).json({ error: "Valid from and to dates are required" });
+    if (to < from) return res.status(400).json({ error: "End date cannot be before start date" });
+    const type = normalizeLeaveType(b.leave_type ?? lv.leave_type);
+    if (!["medical", "casual", "unpaid", "holiday"].includes(type)) return res.status(400).json({ error: "Invalid leave type" });
+    const status = String(b.status ?? lv.status);
+    if (!["pending", "approved", "rejected"].includes(status)) return res.status(400).json({ error: "Invalid status" });
+    const days = await workingDaysBetween(from, to, settings);
+    if (days <= 0) return res.status(400).json({ error: "The selected dates are only weekly offs/holidays." });
+    await assertMonthsOpen(from, to);
+    const year = fyLabel(from, settings.financial_year_start_month);
+
+    if (["pending", "approved"].includes(status)) {
+      const overlap = await query(
+        "select id from employee_leaves where id <> ? and employee_id=? and status in ('pending','approved') and from_date <= ? and to_date >= ? limit 1",
+        [lv.id, lv.employee_id, to, from]
+      );
+      if (overlap.length) return res.status(409).json({ error: "Another leave request already covers these dates." });
+    }
+
+    const oldType = normalizeLeaveType(lv.leave_type);
+    const oldDays = Number(lv.days) || 0;
+    const oldYear = lv.leave_year || fyLabel(lv.from_date, settings.financial_year_start_month);
+    const oldApplied = lv.status === "approved" && BALANCE_TYPES.includes(oldType) && oldDays > 0;
+    const newApplied = status === "approved" && BALANCE_TYPES.includes(type);
+
+    // Refund the old approved days first, then apply the new ones. This keeps
+    // the balance correct for any type/date/status change, including shrinking
+    // or growing the leave.
+    if (oldApplied) {
+      await refundLeaveDays(lv.employee_id, oldType, oldYear, oldDays, lv.id, "Leave edited by HR", req.user.id);
+    }
+    if (newApplied) {
+      await getOrInitBalances(lv.employee_id, year, settings);
+      const applied = await applyLeaveDays(lv.employee_id, type, year, days, lv.id, `Leave ${from} to ${to}`, req.user.id);
+      if (!applied) {
+        if (oldApplied) await applyLeaveDays(lv.employee_id, oldType, oldYear, oldDays, lv.id, "Leave edit rollback", req.user.id);
+        return res.status(400).json({ error: `Not enough ${type} leave balance for ${year}.` });
+      }
+    }
+
+    await query(
+      "update employee_leaves set leave_type=?, from_date=?, to_date=?, reason=?, status=?, days=?, leave_year=?, hr_reviewed_by=?, reviewed_at=? where id=?",
+      [
+        type, from, to,
+        b.reason !== undefined ? (b.reason || null) : lv.reason,
+        status, days, year,
+        status === "approved" ? req.user.id : lv.hr_reviewed_by,
+        status === "approved" ? nowIst().datetime : lv.reviewed_at,
+        lv.id,
+      ]
+    );
+    const emp = await employeeById(lv.employee_id);
+    await notifyProfile(emp?.user_id, "Leave updated", `${leaveSummary(emp, type, from, to)} was updated by HR.`);
+    await audit(req.user, "employee_leaves", "update", lv.id, lv, { leave_type: type, from_date: from, to_date: to, status, days, year }, b.reason);
+    const updated = await query("select * from employee_leaves where id = ?", [lv.id]);
+    res.json({ ok: true, data: updated[0] });
+  } catch (e) { console.error("[leave update]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not update leave record" }); }
+});
+
+router.delete("/leaves/:id", async (req, res) => {
+  try {
+    if (!LEAVE_MANAGE_ROLES.has(req.user.role)) return res.status(403).json({ error: "Only HR or the Owner can delete leave records" });
+    const rows = await query("select * from employee_leaves where id = ? limit 1", [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: "Leave record not found" });
+    const lv = rows[0];
+    const settings = await getSettings();
+    const type = normalizeLeaveType(lv.leave_type);
+    const days = Number(lv.days) || 0;
+    const year = lv.leave_year || fyLabel(lv.from_date, settings.financial_year_start_month);
+    if (lv.status === "approved" && BALANCE_TYPES.includes(type) && days > 0) {
+      await refundLeaveDays(lv.employee_id, type, year, days, lv.id, "Leave deleted by HR", req.user.id);
+    }
+    await query("delete from employee_leaves where id = ?", [lv.id]);
+    const emp = await employeeById(lv.employee_id);
+    await notifyProfile(emp?.user_id, "Leave record removed", `${leaveSummary(emp, type, lv.from_date, lv.to_date)} was removed by HR.`);
+    await audit(req.user, "employee_leaves", "delete", lv.id, lv, null, req.body?.reason);
+    res.json({ ok: true });
+  } catch (e) { console.error("[leave delete]", e); res.status(500).json({ error: "Could not delete leave record" }); }
+});
+
+// ---------------------------------------------------------------------------
 // Monthly periods (lock / reopen)
 // ---------------------------------------------------------------------------
 router.get("/periods", async (req, res) => {

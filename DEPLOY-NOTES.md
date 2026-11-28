@@ -8,7 +8,18 @@
 
 ## 1. What changed in this build
 
-### Advanced Attendance module (new)
+### Client-requested changes #2 (new)
+- **Create User — HR/Owner can add options themselves:** the Role, Department and Branch dropdowns each have a **+ Add** control. A new role is created by entering a name and choosing a **base role**; its permissions match that base role. No developer/code change is needed. New departments and branches are saved immediately and available in the same form.
+- **Leave Records — Edit / Delete for HR + Owner:** each row now has **Edit** and **Delete** actions. Editing can change type, dates, reason and status; approving/rejecting or changing the dates automatically refunds or re-applies the leave balance. Deleting an approved paid leave returns the days to the employee's balance. Every edit/delete is written to the audit log.
+- **Document Center — categories, document types, branch documents, type search (HR + Owner):**
+  - Upload starts with a **Category** dropdown: **Employee** or **Branch**, and HR/Owner can add more categories.
+  - Choosing **Employee** lists all employees; choosing **Branch** lists all branches.
+  - Document types can be added under a category (Employee → Aadhaar Card, PAN Card, …; Branch → GST Certificate, Rent Agreement, …).
+  - The search box searches **document type + title + category**, so typing `Aadhaar` lists every employee's Aadhaar Card and `PAN` lists every PAN Card. Filters for employee and category are also available.
+  - Regular staff can still upload only to their own employee record; the cross-employee admin view is now limited to **HR Manager + Owner** (Director and Operational Executive no longer get it).
+
+### Advanced Attendance module (previous build)
+
 - **Employee self-service:** Check In / Check Out / Break, today's status, own monthly summary, leave balance, attendance history, and missed-punch correction requests.
 - **HR / Owner attendance console:**
   - **Live Board** – who is in office, on break, checked out, on leave, or not marked (auto-refreshes every 30s). It also has a **Missing check-out** tile and a per-row badge for anyone who punched in but has no check-out after office hours.
@@ -59,7 +70,7 @@ No permission data lives in the DB — all access rules are in `server/src/confi
 
 ## 2. Database change (run once)
 
-Run **both** files below against the production DB, in this order. Both are idempotent and safe to re-run. **Do NOT run `mysql/schema.sql`** — it is reference only and would recreate/drop tables on a live DB.
+Run **all three** files below against the production DB, in this order. All are idempotent and safe to re-run. **Do NOT run `mysql/schema.sql`** — it is reference only and would recreate/drop tables on a live DB.
 
 ### 2a. Attendance module — `mysql/attendance-advanced.sql`
 
@@ -90,11 +101,24 @@ The same script also migrates the old business-vertical departments (`it_service
 | `clients` | `services`, `coordinator_name`, `coordinator_contact`, `assigned_person` |
 | `requirements` | `ticket_no`, `services`, `additional_service`, `opening_date`, `assigned_person` |
 
+### 2c. Roles / Departments / Document categories + types — `mysql/client-changes-docs-roles-leaves.sql`
+
+| Object | Purpose |
+|---|---|
+| `custom_roles` | Roles added by HR/Owner: label + base role (permissions come from the base role) |
+| `org_departments` | Extra departments added by HR/Owner (seeded with the existing list) |
+| `profiles.role_label` | The custom role label shown on the account |
+| `document_categories` | Employee / Branch categories (seeded) plus custom ones |
+| `document_types` | Types under each category (seeded with Aadhaar, PAN, GST Certificate, etc.) |
+| `documents.document_type` | Links a document to its type (searched by the Document Center) |
+| `documents.branch_id` | Links a Branch-category document to a branch |
+
 Run them, e.g.:
 
 ```bash
 mysql -u <user> -p <database_name> < mysql/attendance-advanced.sql
 mysql -u <user> -p <database_name> < mysql/client-requirement-fields.sql
+mysql -u <user> -p <database_name> < mysql/client-changes-docs-roles-leaves.sql
 ```
 
 ## 3. Deploy steps (Linux server)
@@ -114,6 +138,7 @@ ls -l /home/ubuntu/crm-app-new/.env
 # 4. Run the DB migrations (only these files):
 mysql -u <user> -p <database_name> < mysql/attendance-advanced.sql
 mysql -u <user> -p <database_name> < mysql/client-requirement-fields.sql
+mysql -u <user> -p <database_name> < mysql/client-changes-docs-roles-leaves.sql
 
 # 5. Restart the API (REQUIRED - new columns + new code only load after restart):
 pm2 restart crm-api
@@ -153,7 +178,7 @@ Non-zero counts + empty UI ⇒ old API code still in memory (`pm2 restart crm-ap
 5. Requirement → edit → Ticket No. / Opening Date / Services / Additional Service / Assign Person save and reload.
 6. A user with an HRMS photo shows their picture in the top-right header after re-login (and after HRMS photo changes).
 7. HRMS → Attendance → names and photos appear for every employee — **no UUID fragments** in the Name column.
-8. Log in as a normal staff member → Documents → only documents attached to their own employee profile are listed. Owner/Director/HR see all documents and can filter/assign by employee.
+8. Log in as a normal staff member → Documents → only documents attached to their own employee profile are listed. **Owner/HR** see all documents and can filter/assign by employee or branch; Director/Operational Executive no longer get the cross-employee admin view.
 9. **HRMS → Employees** → edit an employee → **Team Leader** dropdown lists active staff and saves.
 10. **HRMS → My Attendance** (staff) → Check In records the current IST time; break start/end and Check Out update worked minutes.
 11. **HRMS → Holidays** → add a date → it appears in the calendar → delete it.
@@ -170,3 +195,7 @@ Non-zero counts + empty UI ⇒ old API code still in memory (`pm2 restart crm-ap
 20. **Notification Center** → as HR, all notifications are visible and status shows **Sent** (not Pending) for in-app rows.
 21. Log in as **Owner** → the **My Attendance** tab is not shown; Director and Franchise Owner behave the same. HR/staff still see it.
 22. **HRMS → Employees → edit** → Department is a dropdown containing the organisation list; legacy values are shown as “(current)” until changed.
+23. **Users → Add User (as HR)** → **+ Add role** → enter a name (e.g. “Branch Manager”) + choose a base role → add → the role appears in the dropdown with its base role in brackets. Create the account → the Users list shows the custom label. Repeat for **+ Add department** and **+ Add branch**; the new values save and stay selected.
+24. **HRMS → Leave → Leave Records** → Edit an approved record (change dates/status) → the employee's Casual/Medical balance updates; Delete an approved record → confirm → days are refunded and the row disappears. Check **HRMS → Audit** for the edit/delete entries.
+25. **Documents (as HR/Owner)** → Upload Document → Category **Employee** → pick an employee → Type **Aadhaar Card** → upload. Repeat with Category **Branch** → pick a branch → Type **GST Certificate**. Use **+ Add type** and **+ Add category** to create your own.
+26. **Documents search** → type `Aadhaar` → every employee's Aadhaar Card is listed; type `PAN` → every PAN Card is listed. The Employee / Category filters also narrow the list. As a normal staff member, Documents shows only their own files.

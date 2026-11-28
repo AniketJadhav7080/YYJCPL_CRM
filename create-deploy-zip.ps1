@@ -34,6 +34,7 @@ New-Item -ItemType Directory -Path "$deployDir\mysql" | Out-Null
 Copy-Item "mysql\schema.sql" "$deployDir\mysql\schema.sql"
 Copy-Item "mysql\attendance-advanced.sql" "$deployDir\mysql\attendance-advanced.sql"
 Copy-Item "mysql\client-requirement-fields.sql" "$deployDir\mysql\client-requirement-fields.sql"
+Copy-Item "mysql\client-changes-docs-roles-leaves.sql" "$deployDir\mysql\client-changes-docs-roles-leaves.sql"
 Copy-Item "DEPLOY-NOTES.md" "$deployDir\DEPLOY-NOTES.md"
 
 # Copy ESM entry points and root manifest (dependencies match package.json)
@@ -88,6 +89,7 @@ $hasCrud = ($names | Where-Object { $_ -eq 'server/src/routes/crud.js' }).Count
 $hasAttendance = ($names | Where-Object { $_ -eq 'server/src/routes/attendance.js' }).Count
 $hasSql = ($names | Where-Object { $_ -eq 'mysql/client-requirement-fields.sql' }).Count
 $hasAttSql = ($names | Where-Object { $_ -eq 'mysql/attendance-advanced.sql' }).Count
+$hasNewSql = ($names | Where-Object { $_ -eq 'mysql/client-changes-docs-roles-leaves.sql' }).Count
 $check.Dispose()
 
 Write-Host "`n--- ZIP verification ---" -ForegroundColor Cyan
@@ -99,7 +101,8 @@ Write-Host ("server/src/routes/crud.js (must be 1): {0}" -f $hasCrud)
 Write-Host ("server/src/routes/attendance.js (must be 1): {0}" -f $hasAttendance)
 Write-Host ("client-requirement-fields.sql (must be 1): {0}" -f $hasSql)
 Write-Host ("attendance-advanced.sql (must be 1): {0}" -f $hasAttSql)
-if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1) {
+Write-Host ("client-changes-docs-roles-leaves.sql (must be 1): {0}" -f $hasNewSql)
+if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1) {
     Write-Host "`nVERIFICATION FAILED - do not ship this zip!" -ForegroundColor Red
     exit 1
 }

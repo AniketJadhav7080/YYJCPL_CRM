@@ -115,6 +115,10 @@ export const TABLES = {
   transactions: T(["super_admin", "director", "hr_manager", "accountant"]),
   receipts: T(["super_admin", "director", "hr_manager", "accountant"]),
   documents: T(STAFF_ROLES),
+  // Document taxonomy: every staff member can read it (needed for the upload
+  // form), but only HR and the Owner can create/edit categories and types.
+  document_categories: T(STAFF_ROLES, false, ["super_admin", "hr_manager"]),
+  document_types: T(STAFF_ROLES, false, ["super_admin", "hr_manager"]),
   holidays: T(STAFF_ROLES, false, ["super_admin", "director", "hr_manager"]),
   notifications: T(STAFF_ROLES),
   students: T(["super_admin", "director", "hr_manager", "operational_executive"], true, ["super_admin", "director", "hr_manager", "operational_executive"]),

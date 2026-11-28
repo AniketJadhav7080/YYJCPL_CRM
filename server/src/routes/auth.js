@@ -3,9 +3,27 @@ import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { query } from "../db.js";
 import { signToken, authMiddleware } from "../middleware.js";
-import { ROLES, DEPARTMENTS, ROLE_DEPARTMENTS, employeeDepartmentFor } from "../config.js";
+import { ROLES, DEPARTMENTS, DEPARTMENT_LABELS, ROLE_DEPARTMENTS } from "../config.js";
 
 const router = Router();
+
+// Custom roles are a label over an existing base role: permissions always come
+// from the base role, so adding a role needs no code change.
+const slugify = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 50);
+
+async function departmentExists(id) {
+  if (!id) return false;
+  if (DEPARTMENTS.includes(id)) return true;
+  const rows = await query("select id from org_departments where id = ? limit 1", [id]).catch(() => []);
+  return rows.length > 0;
+}
+
+async function departmentLabelFor(id) {
+  if (!id) return null;
+  if (DEPARTMENT_LABELS[id]) return DEPARTMENT_LABELS[id];
+  const rows = await query("select label from org_departments where id = ? limit 1", [id]).catch(() => []);
+  return rows[0]?.label || null;
+}
 
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -59,6 +77,7 @@ router.post("/login", async (req, res) => {
         email: user.email,
         full_name: user.full_name,
         role: user.role,
+        role_label: user.role_label || null,
         phone: user.phone,
         avatar_url: user.avatar_url,
         client_id: user.client_id,
@@ -101,7 +120,7 @@ router.post("/ensure-employee", authMiddleware, async (req, res) => {
     ).then((rows) => rows.map((r) => r.COLUMN_NAME || r.column_name)).catch(() => []);
     if (empColNames.includes("phone") && req.user.phone) { cols.push("phone"); vals.push(req.user.phone); }
     if (empColNames.includes("branch_id") && req.user.branch_id) { cols.push("branch_id"); vals.push(req.user.branch_id); }
-    if (empColNames.includes("department") && req.user.department_id) { cols.push("department"); vals.push(employeeDepartmentFor(req.user.department_id)); }
+    if (empColNames.includes("department") && req.user.department_id) { cols.push("department"); vals.push(await departmentLabelFor(req.user.department_id)); }
     await query(
       `insert into employees (${cols.map((c) => `\`${c}\``).join(", ")}) values (${cols.map(() => "?").join(", ")})`,
       vals
@@ -123,14 +142,16 @@ router.post("/create-user", authMiddleware, async (req, res) => {
     const full_name = String(req.body.full_name || "").trim();
     const phone = String(req.body.phone || "").trim();
     const role = String(req.body.role || "recruiter");
+    const role_label = String(req.body.role_label || "").trim() || null;
     const client_id = req.body.client_id ? String(req.body.client_id) : null;
     const branch_id = req.body.branch_id ? String(req.body.branch_id) : null;
     const requestedDept = req.body.department_id ? String(req.body.department_id) : null;
+    const validDept = requestedDept ? await departmentExists(requestedDept) : false;
     // Owners/directors are global. Everyone else gets the selected department,
     // or the role's default (e.g. Personal Assistance -> Operations).
     const department_id = (role === "super_admin" || role === "director" || role === "vendor")
       ? null
-      : (requestedDept && DEPARTMENTS.includes(requestedDept) ? requestedDept : (ROLE_DEPARTMENTS[role] || null));
+      : (validDept ? requestedDept : (ROLE_DEPARTMENTS[role] || null));
 
     if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: "A valid email is required" });
     if (password.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
@@ -146,7 +167,7 @@ router.post("/create-user", authMiddleware, async (req, res) => {
     if (role === "franchise_owner" && !["super_admin", "director"].includes(req.user.role)) {
       return res.status(403).json({ error: "Only the Super Admin or a Director can create Franchise Owner accounts" });
     }
-    if (requestedDept && !DEPARTMENTS.includes(requestedDept)) {
+    if (requestedDept && !validDept) {
       return res.status(400).json({ error: "Invalid department" });
     }
     if (branch_id) {
@@ -161,7 +182,7 @@ router.post("/create-user", authMiddleware, async (req, res) => {
     let assignBranch = null;
     if (role === "super_admin" || role === "director" || role === "vendor") {
       assignBranch = null;
-    } else if (req.user.role === "super_admin" || req.user.role === "director") {
+    } else if (["super_admin", "director", "hr_manager"].includes(req.user.role)) {
       if (!branch_id) return res.status(400).json({ error: "Branch is required for this role" });
       assignBranch = branch_id;
     } else {
@@ -175,8 +196,8 @@ router.post("/create-user", authMiddleware, async (req, res) => {
     const hash = await bcrypt.hash(password, 10);
     const id = randomUUID();
     await query(
-      "insert into profiles (id, full_name, email, password_hash, role, phone, client_id, branch_id, department_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [id, full_name || email, email, hash, role, phone, client_id, assignBranch, department_id]
+      "insert into profiles (id, full_name, email, password_hash, role, role_label, phone, client_id, branch_id, department_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [id, full_name || email, email, hash, role, role_label, phone, client_id, assignBranch, department_id]
     );
     // Auto-link an employee record so staff can mark attendance/leave on day one.
     // Skipped for clients and vendors (not staff).
@@ -202,7 +223,7 @@ router.post("/create-user", authMiddleware, async (req, res) => {
           const empVals = [empId, id, full_name || email, email];
           if (empCols.includes("phone")) { empColsToSet.push("phone"); empVals.push(phone || null); }
           if (empCols.includes("branch_id") && assignBranch) { empColsToSet.push("branch_id"); empVals.push(assignBranch); }
-          if (empCols.includes("department") && department_id) { empColsToSet.push("department"); empVals.push(employeeDepartmentFor(department_id)); }
+          if (empCols.includes("department") && department_id) { empColsToSet.push("department"); empVals.push(await departmentLabelFor(department_id)); }
           await query(
             `insert into employees (${empColsToSet.map((c) => `\`${c}\``).join(", ")}) values (${empColsToSet.map(() => "?").join(", ")})`,
             empVals
@@ -285,6 +306,83 @@ router.post("/change-password", authMiddleware, async (req, res) => {
   } catch (err) {
     console.error("[Auth]", err);
     res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// HR/Owner-managed dropdown options (roles, departments, branches)
+// ---------------------------------------------------------------------------
+const OPTION_ADMIN_ROLES = new Set(["super_admin", "director", "hr_manager"]);
+
+router.get("/options", authMiddleware, async (req, res) => {
+  try {
+    const [roles, departments, branches] = await Promise.all([
+      query("select id, label, base_role from custom_roles order by label").catch(() => []),
+      query("select id, label from org_departments order by label").catch(() => []),
+      query("select id, name from branches order by name").catch(() => []),
+    ]);
+    res.json({ roles, departments, branches });
+  } catch (err) {
+    console.error("[Auth options]", err);
+    res.status(500).json({ error: "Could not load options" });
+  }
+});
+
+router.post("/options/role", authMiddleware, async (req, res) => {
+  try {
+    if (!OPTION_ADMIN_ROLES.has(req.user.role)) return res.status(403).json({ error: "You do not have permission to add roles" });
+    const label = String(req.body.label || "").trim();
+    const base_role = String(req.body.base_role || "").trim();
+    if (!label) return res.status(400).json({ error: "Role name is required" });
+    if (label.length > 120) return res.status(400).json({ error: "Role name is too long" });
+    if (!ROLES.includes(base_role)) return res.status(400).json({ error: "Choose a valid base role" });
+    if (["super_admin", "director"].includes(base_role) && req.user.role !== "super_admin") {
+      return res.status(403).json({ error: "Only the Owner can create a role based on Owner/Director" });
+    }
+    const existing = await query("select id from custom_roles where lower(label) = lower(?) limit 1", [label]);
+    if (existing.length) return res.status(409).json({ error: "That role already exists" });
+    const id = `custom_${slugify(label) || randomUUID().slice(0, 8)}`;
+    await query("insert into custom_roles (id, label, base_role) values (?, ?, ?)", [id, label, base_role]);
+    res.status(201).json({ ok: true, role: { id, label, base_role } });
+  } catch (err) {
+    console.error("[Auth add role]", err);
+    res.status(500).json({ error: "Could not add role" });
+  }
+});
+
+router.post("/options/department", authMiddleware, async (req, res) => {
+  try {
+    if (!OPTION_ADMIN_ROLES.has(req.user.role)) return res.status(403).json({ error: "You do not have permission to add departments" });
+    const label = String(req.body.label || "").trim();
+    if (!label) return res.status(400).json({ error: "Department name is required" });
+    if (label.length > 150) return res.status(400).json({ error: "Department name is too long" });
+    const existing = await query("select id from org_departments where lower(label) = lower(?) limit 1", [label]);
+    if (existing.length) return res.status(409).json({ error: "That department already exists" });
+    const id = slugify(label) || `dept_${randomUUID().slice(0, 8)}`;
+    const dupId = await query("select id from org_departments where id = ? limit 1", [id]);
+    const finalId = dupId.length ? `${id}_${randomUUID().slice(0, 6)}` : id;
+    await query("insert into org_departments (id, label) values (?, ?)", [finalId, label]);
+    res.status(201).json({ ok: true, department: { id: finalId, label } });
+  } catch (err) {
+    console.error("[Auth add department]", err);
+    res.status(500).json({ error: "Could not add department" });
+  }
+});
+
+router.post("/options/branch", authMiddleware, async (req, res) => {
+  try {
+    if (!OPTION_ADMIN_ROLES.has(req.user.role)) return res.status(403).json({ error: "You do not have permission to add branches" });
+    const name = String(req.body.name || "").trim();
+    if (!name) return res.status(400).json({ error: "Branch name is required" });
+    if (name.length > 100) return res.status(400).json({ error: "Branch name is too long" });
+    const existing = await query("select id from branches where lower(name) = lower(?) limit 1", [name]);
+    if (existing.length) return res.status(409).json({ error: "That branch already exists" });
+    const id = randomUUID();
+    await query("insert into branches (id, name) values (?, ?)", [id, name]);
+    res.status(201).json({ ok: true, branch: { id, name } });
+  } catch (err) {
+    console.error("[Auth add branch]", err);
+    res.status(500).json({ error: "Could not add branch" });
   }
 });
 

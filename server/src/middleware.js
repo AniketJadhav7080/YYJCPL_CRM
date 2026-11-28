@@ -19,7 +19,7 @@ export async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: "Invalid or expired session" });
   }
   const rows = await query(
-    "select id, email, full_name, role, phone, avatar_url, is_active, client_id, branch_id, department_id from profiles where id = ?",
+    "select id, email, full_name, role, role_label, phone, avatar_url, is_active, client_id, branch_id, department_id from profiles where id = ?",
     [payload.id]
   );
   if (!rows.length) return res.status(401).json({ error: "Account not found" });

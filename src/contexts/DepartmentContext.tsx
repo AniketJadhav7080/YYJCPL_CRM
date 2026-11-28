@@ -91,10 +91,13 @@ export function DepartmentProvider({ children }: { children: React.ReactNode }) 
       setDeptState(null);
       localStorage.removeItem(STORAGE_KEY);
       setActiveDepartment(null);
-    } else if (user.department_id && DEPARTMENTS.some((d) => d.id === user.department_id)) {
+    } else if (user.department_id) {
+      // Lock to any assigned department, including custom ones added by HR
+      // (not just the built-in list) so a new department's staff cannot see
+      // other departments' data.
       setDeptState(user.department_id as DepartmentId);
       setLocked(true);
-      setActiveDepartment(user.department_id as DepartmentId);
+      setActiveDepartment(user.department_id);
     } else {
       setDeptState(null);
       setLocked(false);

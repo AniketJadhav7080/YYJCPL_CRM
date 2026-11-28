@@ -11,8 +11,12 @@ const SALARY_VISIBLE_ROLES = new Set(["super_admin", "director", "hr_manager", "
 
 // Documents are personal: regular staff only see/edit/delete files attached to
 // their own employee record (plus legacy files they uploaded before the
-// employee link existed). HR/admin keep full visibility. Enforced server-side.
-const DOCUMENT_ADMIN_ROLES = new Set(["super_admin", "director", "hr_manager", "operational_executive"]);
+// employee link existed). HR and the Owner see every document and may attach
+// files to any employee or branch.
+const DOCUMENT_ADMIN_ROLES = new Set(["super_admin", "hr_manager"]);
+
+// Department ids are slugs (management, hr, ... or a custom one added by HR).
+const isDepartmentValue = (v) => typeof v === "string" && /^[a-z0-9_-]{1,64}$/i.test(v);
 
 async function documentSelfScope(user, cols, table) {
   if (table !== "documents" || !cols.includes("uploaded_by")) return null;
@@ -62,8 +66,8 @@ function deptConstraint(user, cols, table, reqDept) {
   if (isGlobalView(user, table)) return null;
   const hrGlobal = user.role === "hr_manager" && HR_GLOBAL_TABLES.has(table);
   const isGlobal = isSuperAdmin(user) || user.role === "director" || user.role === "accountant" || hrGlobal;
-  const locked = user.department_id && DEPARTMENTS.includes(user.department_id);
-  if (reqDept && DEPARTMENTS.includes(reqDept)) {
+  const locked = !!user.department_id;
+  if (reqDept) {
     if (locked && reqDept !== user.department_id && !isGlobal) {
       return { error: "You do not have access to this department" };
     }
@@ -330,22 +334,23 @@ export function crudRouter(table) {
       for (const raw of bodyList) {
         const data = { ...raw };
 
-        if (deptScoped && data.department !== undefined && data.department !== null && data.department !== "" && !DEPARTMENTS.includes(data.department)) {
+        if (deptScoped && data.department !== undefined && data.department !== null && data.department !== "" && !isDepartmentValue(data.department)) {
           return res.status(400).json({ error: "Invalid department" });
         }
         if (deptScoped && !data.department) {
-          if (isSuperAdmin(req.user) || req.user.role === "accountant" || isGlobalView(req.user, table)) {
+          const hrGlobal = req.user.role === "hr_manager" && HR_GLOBAL_TABLES.has(table);
+          if (isSuperAdmin(req.user) || req.user.role === "accountant" || isGlobalView(req.user, table) || hrGlobal) {
             data.department = req.user.department_id || DEPARTMENTS[0];
           } else {
             return res.status(400).json({ error: "Department is required" });
           }
         }
 
-        if (cols.includes("branch_id") && !isSuperAdmin(req.user) && req.user.role !== "director" && !(req.user.role === "hr_manager" && HRMS_TABLES.has(table))) {
+        if (cols.includes("branch_id") && table !== "documents" && !isSuperAdmin(req.user) && req.user.role !== "director" && !(req.user.role === "hr_manager" && HRMS_TABLES.has(table))) {
           if (!req.user.branch_id) return res.status(403).json({ error: "Your account has no branch assigned. Contact admin." });
           data.branch_id = req.user.branch_id;
         }
-        if (cols.includes("branch_id") && (isSuperAdmin(req.user) || req.user.role === "director" || (req.user.role === "hr_manager" && HRMS_TABLES.has(table))) && !data.branch_id) {
+        if (cols.includes("branch_id") && table !== "documents" && (isSuperAdmin(req.user) || req.user.role === "director" || (req.user.role === "hr_manager" && HRMS_TABLES.has(table))) && !data.branch_id) {
           if ((table === "employee_attendance" || table === "employee_leaves") && data.employee_id) {
             const empRows = await query("select branch_id from employees where id = ?", [data.employee_id]);
             if (empRows.length && empRows[0].branch_id) data.branch_id = empRows[0].branch_id;
@@ -372,10 +377,11 @@ export function crudRouter(table) {
         if (table === "documents") {
           if (cols.includes("uploaded_by")) data.uploaded_by = req.user.id;
           // Regular staff can only attach a document to their own employee
-          // record. HR/admin may choose any employee.
-          if (cols.includes("employee_id") && !DOCUMENT_ADMIN_ROLES.has(req.user.role)) {
+          // record. HR/owner may choose any employee or branch.
+          if (!DOCUMENT_ADMIN_ROLES.has(req.user.role)) {
             const ownId = await ownEmployeeId(req.user);
             if (ownId) data.employee_id = ownId;
+            if (cols.includes("branch_id")) data.branch_id = null;
           }
         }
 
@@ -426,19 +432,20 @@ export function crudRouter(table) {
       if (table === "employees" && body.team_leader_id && String(body.team_leader_id) === String(req.params.id)) {
         return res.status(400).json({ error: "An employee cannot be their own Team Leader" });
       }
-      if (deptScoped && body.department !== undefined && body.department !== null && body.department !== "" && !DEPARTMENTS.includes(body.department)) {
+      if (deptScoped && body.department !== undefined && body.department !== null && body.department !== "" && !isDepartmentValue(body.department)) {
         return res.status(400).json({ error: "Invalid department" });
       }
       if (deptScoped && body.department === "") {
         return res.status(400).json({ error: "Department cannot be empty" });
       }
-      if (!isSuperAdmin(req.user) && req.user.role !== "director") {
+      if (!isSuperAdmin(req.user) && req.user.role !== "director" && !(table === "documents" && DOCUMENT_ADMIN_ROLES.has(req.user.role))) {
         delete body.branch_id;
       }
-      // Only HR/admin can move a document to a different employee or change its
+      // Only HR/owner can move a document to a different employee or change its
       // uploader; regular staff may edit only their own file metadata.
       if (table === "documents" && !DOCUMENT_ADMIN_ROLES.has(req.user.role)) {
         delete body.employee_id;
+        delete body.branch_id;
         delete body.uploaded_by;
       }
 

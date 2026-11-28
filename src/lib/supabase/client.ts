@@ -3,6 +3,7 @@ export interface User {
   email: string | null;
   full_name: string | null;
   role: string | null;
+  role_label?: string | null;
   phone: string | null;
   avatar_url: string | null;
   is_active: boolean;
