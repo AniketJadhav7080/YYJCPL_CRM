@@ -8,6 +8,10 @@
 
 ## 1. What changed in this build
 
+### Duplicate attendance fix (latest)
+- **No more `ER_DUP_ENTRY 1062` on attendance:** Check In, HR **Mark Attendance**, and **Correction approval** now use an idempotent `INSERT … ON DUPLICATE KEY UPDATE` against `uq_emp_att (employee_id, attendance_date)`. A double-click, two tabs, or two HR users acting at the same time now returns a clear `409` (“You have already checked in today.”) instead of a `500`.
+- The unique key stays as is; no data cleanup is required.
+
 ### Live server fixes (latest)
 - **Attendance History no longer empty for staff:** attendance/leave list reads are no longer filtered by `branch_id`. Punch-in and manual-mark rows are saved without a branch, so the branch filter hid an employee's own history. Staff are still restricted to their own employee record; HR/Owner still see everyone.
 - **Audit Trail loads on production:** the audit endpoint no longer performs a `profiles` JOIN (which fails on hosts where `audit_logs` and `profiles` have different collations). User names are fetched separately; if the name lookup fails the rows still load. If the `audit_logs` table is missing, the page now says which migration to run.
@@ -208,3 +212,4 @@ Non-zero counts + empty UI ⇒ old API code still in memory (`pm2 restart crm-ap
 28. **HRMS → My Attendance** → start a break → the **Break** card and “On break for …” badge count up every second → end the break → the card shows the completed duration.
 29. **HRMS → Audit** → the Audit Trail loads with entries and user names (no “Could not load audit logs”).
 30. **HRMS → Attendance → Live Board (as HR)** → any employee currently on break shows the running “On break Xm Ys” duration.
+31. **Double Check In** → click Check In twice quickly (or in two tabs) → one attendance row, first request succeeds, the second shows “You have already checked in today.” — no 500 error.

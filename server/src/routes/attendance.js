@@ -143,6 +143,8 @@ async function assertMonthsOpen(from, to) {
   const months = new Set(eachDate(from, to).map(monthOf));
   for (const m of months) await assertOpen(m);
 }
+const isDuplicateKey = (e) => !!e && (e.code === "ER_DUP_ENTRY" || e.errno === 1062);
+
 async function audit(user, module, action, recordId, oldValue, newValue, reason) {
   try {
     await query(
@@ -414,14 +416,40 @@ router.post("/punch-in", async (req, res) => {
       return res.json({ data: updated[0] });
     }
     const id = randomUUID();
+    // If two check-in requests arrive at the same moment, both pass the read
+    // above and the second insert would hit uq_emp_att. ON DUPLICATE KEY keeps
+    // the existing row, then the loser re-reads it and behaves like the normal
+    // "already checked in" path instead of returning a 500.
     await query(
-      "insert into employee_attendance (id, employee_id, attendance_date, status, check_in, punch_in_at, late_minutes, source, created_by) values (?,?,?,?,?,?,?,?,?)",
+      "insert into employee_attendance (id, employee_id, attendance_date, status, check_in, punch_in_at, late_minutes, source, created_by) values (?,?,?,?,?,?,?,?,?) on duplicate key update id = id",
       [id, emp.id, now.date, "present", now.time, now.datetime, t.late_minutes, "punch", req.user.id]
     );
-    const created = await query("select * from employee_attendance where id = ?", [id]);
-    await audit(req.user, "employee_attendance", "punch_in", id, null, created[0]);
-    res.status(201).json({ data: created[0] });
-  } catch (e) { console.error("[punch-in]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not check in" }); }
+    // Only this request's own row proves the insert won the race. Checking the
+    // generated id is reliable across MySQL/MariaDB, where ON DUPLICATE KEY
+    // affectedRows differs for no-op updates.
+    const created = (await query("select * from employee_attendance where id = ?", [id]))[0];
+    if (!created) {
+      const again = await query("select * from employee_attendance where employee_id = ? and attendance_date = ? limit 1", [emp.id, now.date]);
+      const row = again[0];
+      if (!row) return res.status(409).json({ error: "Attendance was just updated by someone else. Please refresh." });
+      if (row.locked) return res.status(423).json({ error: "This month's attendance is closed. Ask HR to reopen it." });
+      if (row.punch_in_at || row.check_in) return res.status(409).json({ error: "You have already checked in today." });
+      if (row.status === "leave" || row.status === "holiday") return res.status(409).json({ error: `Today is already marked as ${row.status}.` });
+      await query(
+        "update employee_attendance set status='present', source='punch', check_in=?, punch_in_at=?, late_minutes=? where id=?",
+        [now.time, now.datetime, t.late_minutes, row.id]
+      );
+      const updated = await query("select * from employee_attendance where id = ?", [row.id]);
+      await audit(req.user, "employee_attendance", "punch_in", row.id, row, updated[0]);
+      return res.json({ data: updated[0] });
+    }
+    await audit(req.user, "employee_attendance", "punch_in", id, null, created);
+    res.status(201).json({ data: created });
+  } catch (e) {
+    if (isDuplicateKey(e)) return res.status(409).json({ error: "You have already checked in today." });
+    console.error("[punch-in]", e);
+    res.status(e.status || 500).json({ error: e.status ? e.message : "Could not check in" });
+  }
 });
 
 router.post("/punch-out", async (req, res) => {
@@ -796,18 +824,22 @@ router.post("/corrections/:id/review", async (req, res) => {
         [checkIn, checkOut, punchInAt, punchOutAt, calc.worked_minutes, calc.late_minutes, calc.early_minutes, before.id]
       );
     } else {
-      const id = randomUUID();
+      // Same protection as punch-in/mark: if a row appeared concurrently, apply
+      // the approved correction to it instead of failing on uq_emp_att.
       await query(
-        "insert into employee_attendance (id, employee_id, attendance_date, status, check_in, check_out, punch_in_at, punch_out_at, worked_minutes, late_minutes, early_minutes, source, created_by) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [id, c.employee_id, c.attendance_date, "present", checkIn, checkOut, punchInAt, punchOutAt, calc.worked_minutes, calc.late_minutes, calc.early_minutes, "correction", req.user.id]
+        "insert into employee_attendance (id, employee_id, attendance_date, status, check_in, check_out, punch_in_at, punch_out_at, worked_minutes, late_minutes, early_minutes, source, created_by) values (?,?,?,?,?,?,?,?,?,?,?,?,?) on duplicate key update status=values(status), check_in=values(check_in), check_out=values(check_out), punch_in_at=values(punch_in_at), punch_out_at=values(punch_out_at), worked_minutes=values(worked_minutes), late_minutes=values(late_minutes), early_minutes=values(early_minutes), source='correction'",
+        [randomUUID(), c.employee_id, c.attendance_date, "present", checkIn, checkOut, punchInAt, punchOutAt, calc.worked_minutes, calc.late_minutes, calc.early_minutes, "correction", req.user.id]
       );
-      before = { id };
     }
     await query("update attendance_corrections set status='approved', reviewed_by=?, reviewed_at=?, review_note=? where id=?", [req.user.id, nowIst().datetime, req.body?.note || null, c.id]);
     await notifyProfile(emp?.user_id, "Attendance correction approved", `${emp?.full_name || "Employee"}'s attendance correction for ${prettyDate(c.attendance_date)} was approved.`);
     await audit(req.user, "attendance_corrections", "approve", c.id, c, { status: "approved", check_in: checkIn, check_out: checkOut });
     res.json({ ok: true, status: "approved" });
-  } catch (e) { console.error("[corrections review]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not review correction" }); }
+  } catch (e) {
+    if (isDuplicateKey(e)) return res.status(409).json({ error: "Attendance already exists for this date. Refresh and try again." });
+    console.error("[corrections review]", e);
+    res.status(e.status || 500).json({ error: e.status ? e.message : "Could not review correction" });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1252,11 +1284,13 @@ router.post("/mark", async (req, res) => {
           );
           updated++;
         } else {
-          await query(
-            "insert into employee_attendance (id, employee_id, attendance_date, status, check_in, check_out, punch_in_at, punch_out_at, worked_minutes, late_minutes, early_minutes, remark, source, created_by) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          // Upsert: a concurrent mark/check-in may have created this row after
+          // the map above was read. Update it instead of failing on uq_emp_att.
+          const ins = await query(
+            "insert into employee_attendance (id, employee_id, attendance_date, status, check_in, check_out, punch_in_at, punch_out_at, worked_minutes, late_minutes, early_minutes, remark, source, created_by) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?) on duplicate key update status=values(status), check_in=values(check_in), check_out=values(check_out), punch_in_at=values(punch_in_at), punch_out_at=values(punch_out_at), worked_minutes=values(worked_minutes), late_minutes=values(late_minutes), early_minutes=values(early_minutes), remark=values(remark), source='manual'",
             [randomUUID(), empId, date, status, checkIn, checkOut, punchInAt, punchOutAt, calc.worked_minutes, calc.late_minutes, calc.early_minutes, b.remark || null, "manual", req.user.id]
           );
-          created++;
+          if (ins.affectedRows === 1) created++; else updated++;
         }
       }
     }
@@ -1265,7 +1299,11 @@ router.post("/mark", async (req, res) => {
     await audit(req.user, "employee_attendance", "manual_mark", null, null,
       { from, to, status, employees: validIds.size, created, updated, locked }, b.remark);
     res.json({ ok: true, from, to, created, updated, locked, skipped });
-  } catch (e) { console.error("[mark attendance]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not mark attendance" }); }
+  } catch (e) {
+    if (isDuplicateKey(e)) return res.status(409).json({ error: "Attendance already exists for one of these dates. Refresh and try again." });
+    console.error("[mark attendance]", e);
+    res.status(e.status || 500).json({ error: e.status ? e.message : "Could not mark attendance" });
+  }
 });
 
 // ---------------------------------------------------------------------------
