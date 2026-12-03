@@ -19,6 +19,21 @@ const STATE_STYLE: Record<string, { label: string; cls: string; icon: any }> = {
   absent: { label: "Not marked", cls: "bg-red-100 text-red-700", icon: XCircle },
 };
 
+// Hard break_started_at is an India-time datetime string; show live elapsed time
+// for anyone currently on break and the completed total for everyone else.
+function breakSeconds(started: string | null | undefined, nowMs: number): number {
+  if (!started) return 0;
+  const d = new Date(String(started).replace(" ", "T") + "+05:30");
+  if (Number.isNaN(d.getTime())) return 0;
+  return Math.max(0, Math.floor((nowMs - d.getTime()) / 1000));
+}
+function breakDuration(totalSeconds: number): string {
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
 export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
   const [sub, setSub] = useState<"live" | "register" | "monthly" | "corrections">(isHr ? "live" : "corrections");
   const [date, setDate] = useState(istToday());
@@ -36,6 +51,7 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
   const [regSearch, setRegSearch] = useState("");
   const [regDept, setRegDept] = useState("");
   const [regStatus, setRegStatus] = useState("");
+  const [nowMs, setNowMs] = useState(Date.now());
 
   const [markOpen, setMarkOpen] = useState(false);
   const [mark, setMark] = useState({ from_date: istToday(), to_date: istToday(), status: "present", check_in: "10:00", check_out: "19:00", remark: "", all: true, ids: [] as string[] });
@@ -105,6 +121,13 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
     const t = setInterval(() => loadLive(date, true), 30000);
     return () => clearInterval(t);
   }, [sub, date, isHr, loadLive]);
+
+  // Tick every second so the "On break" duration counts up on the Live Board.
+  useEffect(() => {
+    if (sub !== "live") return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [sub]);
 
   const openMark = () => {
     setMark({ from_date: date, to_date: date, status: "present", check_in: "10:00", check_out: "19:00", remark: "", all: true, ids: [] });
@@ -257,7 +280,11 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
                         <div className="flex items-center gap-4 shrink-0">
                           <div className="text-right hidden sm:block">
                             <p className="text-xs text-slate-500">{r.attendance?.check_in?.slice(0, 5) || "—"} → {r.attendance?.check_out?.slice(0, 5) || "—"}</p>
-                            <p className="text-[11px] text-slate-400">{minutesText(r.attendance?.worked_minutes)} worked{r.attendance?.break_minutes ? ` · ${r.attendance.break_minutes}m break` : ""}</p>
+                            {r.state === "break" && r.attendance?.break_started_at ? (
+                              <p className="text-[11px] font-medium text-amber-600">On break {breakDuration(breakSeconds(r.attendance.break_started_at, nowMs))}</p>
+                            ) : (
+                              <p className="text-[11px] text-slate-400">{minutesText(r.attendance?.worked_minutes)} worked{Number(r.attendance?.break_minutes) > 0 ? ` · ${minutesText(Number(r.attendance.break_minutes))} break` : ""}</p>
+                            )}
                           </div>
                           {r.exception === "missed_checkout" && <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-red-100 text-red-700">Missing check-out</span>}
                           <span className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${st.cls}`}><Icon size={12} /> {st.label}</span>

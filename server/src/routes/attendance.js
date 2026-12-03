@@ -1760,12 +1760,36 @@ router.get("/audit-logs", async (req, res) => {
   try {
     if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can view audit logs" });
     const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
-    const rows = await query(
-      "select a.*, p.full_name as user_name from audit_logs a left join profiles p on p.id = a.user_id order by a.created_at desc limit ?",
-      [limit]
-    );
-    res.json({ data: rows });
-  } catch (e) { console.error("[audit logs]", e); res.status(500).json({ error: "Could not load audit logs" }); }
+    // Do not join profiles here: audit_logs is created with utf8mb4_unicode_ci
+    // while an older profiles table may use the server default collation. A
+    // cross-collation join fails with "Illegal mix of collations" on some hosts.
+    // Fetch the names separately instead.
+    const rows = await query("select * from audit_logs order by created_at desc limit ?", [limit]);
+    const ids = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
+    const names = new Map();
+    try {
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200);
+        const profiles = await query(
+          `select id, full_name from profiles where id in (${chunk.map(() => "?").join(",")})`,
+          chunk
+        );
+        profiles.forEach((p) => names.set(p.id, p.full_name));
+      }
+    } catch (nameErr) {
+      // Names are cosmetic; never fail the whole audit page because of them.
+      console.error("[audit log names]", nameErr.message);
+    }
+    res.json({ data: rows.map((r) => ({ ...r, user_name: names.get(r.user_id) || null })) });
+  } catch (e) {
+    console.error("[audit logs]", e);
+    const missing = e?.code === "ER_NO_SUCH_TABLE";
+    res.status(500).json({
+      error: missing
+        ? "Audit table is missing on this database. Run mysql/attendance-advanced.sql."
+        : "Could not load audit logs",
+    });
+  }
 });
 
 export default router;

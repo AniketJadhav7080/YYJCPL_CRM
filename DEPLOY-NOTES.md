@@ -8,7 +8,12 @@
 
 ## 1. What changed in this build
 
-### Client-requested changes #2 (new)
+### Live server fixes (latest)
+- **Attendance History no longer empty for staff:** attendance/leave list reads are no longer filtered by `branch_id`. Punch-in and manual-mark rows are saved without a branch, so the branch filter hid an employee's own history. Staff are still restricted to their own employee record; HR/Owner still see everyone.
+- **Audit Trail loads on production:** the audit endpoint no longer performs a `profiles` JOIN (which fails on hosts where `audit_logs` and `profiles` have different collations). User names are fetched separately; if the name lookup fails the rows still load. If the `audit_logs` table is missing, the page now says which migration to run.
+- **Break duration is visible:** My Attendance shows a live **Break** card and an “On break for Xm Ys” badge that counts up every second, plus a **Break** column in Attendance History. The HR **Live Board** also shows the running break duration for anyone currently on break.
+
+### Client-requested changes #2
 - **Create User — HR/Owner can add options themselves:** the Role, Department and Branch dropdowns each have a **+ Add** control. A new role is created by entering a name and choosing a **base role**; its permissions match that base role. No developer/code change is needed. New departments and branches are saved immediately and available in the same form.
 - **Leave Records — Edit / Delete for HR + Owner:** each row now has **Edit** and **Delete** actions. Editing can change type, dates, reason and status; approving/rejecting or changing the dates automatically refunds or re-applies the leave balance. Deleting an approved paid leave returns the days to the employee's balance. Every edit/delete is written to the audit log.
 - **Document Center — categories, document types, branch documents, type search (HR + Owner):**
@@ -199,3 +204,7 @@ Non-zero counts + empty UI ⇒ old API code still in memory (`pm2 restart crm-ap
 24. **HRMS → Leave → Leave Records** → Edit an approved record (change dates/status) → the employee's Casual/Medical balance updates; Delete an approved record → confirm → days are refunded and the row disappears. Check **HRMS → Audit** for the edit/delete entries.
 25. **Documents (as HR/Owner)** → Upload Document → Category **Employee** → pick an employee → Type **Aadhaar Card** → upload. Repeat with Category **Branch** → pick a branch → Type **GST Certificate**. Use **+ Add type** and **+ Add category** to create your own.
 26. **Documents search** → type `Aadhaar` → every employee's Aadhaar Card is listed; type `PAN` → every PAN Card is listed. The Employee / Category filters also narrow the list. As a normal staff member, Documents shows only their own files.
+27. **HRMS → My Attendance (staff)** → the month's rows now appear in **Attendance History**, including rows created by Check In; the **Break** column shows completed break time.
+28. **HRMS → My Attendance** → start a break → the **Break** card and “On break for …” badge count up every second → end the break → the card shows the completed duration.
+29. **HRMS → Audit** → the Audit Trail loads with entries and user names (no “Could not load audit logs”).
+30. **HRMS → Attendance → Live Board (as HR)** → any employee currently on break shows the running “On break Xm Ys” duration.

@@ -92,6 +92,11 @@ function branchConstraint(user, cols, table, readOnly = false) {
   // branch. Branch filtering would hide a staff member's own files whenever HR
   // uploaded them from another branch.
   if (table === "documents" && user.role !== "client") return null;
+  // Attendance/leave rows are already restricted to the signed-in employee for
+  // staff (see SELF_TABLES/selfScope). Filtering them by branch hides rows that
+  // were created by punch-in / manual mark, because those inserts do not carry
+  // a branch_id. HR/Director are global anyway, so no branch filter is needed.
+  if (SELF_TABLES.has(table)) return null;
   if (!cols.includes("branch_id")) return null;
   if (!user.branch_id) return { error: "Your account has no branch assigned. Contact admin." };
   return { where: "`branch_id` = ?", params: [user.branch_id] };

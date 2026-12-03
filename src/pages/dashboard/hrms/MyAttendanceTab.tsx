@@ -19,6 +19,20 @@ interface TodayData {
 }
 interface LeaveBalance { leave_type: string; entitled: number; used: number; leave_year: string; }
 
+// break_started_at is stored as an India-time datetime string.
+function breakSeconds(started: string | null | undefined, now: Date): number {
+  if (!started) return 0;
+  const d = new Date(String(started).replace(" ", "T") + "+05:30");
+  if (Number.isNaN(d.getTime())) return 0;
+  return Math.max(0, Math.floor((now.getTime() - d.getTime()) / 1000));
+}
+function secondsText(totalSeconds: number): string {
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
 export default function MyAttendanceTab() {
   const [today, setToday] = useState<TodayData | null>(null);
   const [clock, setClock] = useState(new Date());
@@ -88,6 +102,7 @@ export default function MyAttendanceTab() {
   const checkedIn = !!(a?.punch_in_at || a?.check_in);
   const checkedOut = !!(a?.punch_out_at || a?.check_out);
   const onBreak = !!a?.break_started_at;
+  const liveBreakSeconds = onBreak ? breakSeconds(a?.break_started_at, clock) : 0;
   const off = today.is_holiday || today.is_weekly_off;
   const timeStr = clock.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const dateStr = clock.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "2-digit", month: "long", year: "numeric" });
@@ -112,10 +127,11 @@ export default function MyAttendanceTab() {
                 {off && <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-700">{today.is_holiday ? `Holiday: ${today.holiday?.name || ""}` : "Weekly off"}</span>}
                 {a && <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${a.status === "present" ? "bg-green-100 text-green-700" : a.status === "leave" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{a.status}</span>}
                 {a?.source === "manual" && <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">Marked by HR</span>}
+                {onBreak && <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">On break for {secondsText(liveBreakSeconds)}</span>}
               </div>
             </div>
             <div className="p-6">
-              <div className="grid grid-cols-3 gap-3 mb-5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
                   <p className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Check In</p>
                   <p className="text-lg font-bold text-slate-900 mt-0.5">{a?.check_in?.slice(0, 5) || "—"}</p>
@@ -127,6 +143,13 @@ export default function MyAttendanceTab() {
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
                   <p className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Worked</p>
                   <p className="text-lg font-bold text-slate-900 mt-0.5">{minutesText(a?.worked_minutes)}</p>
+                </div>
+                <div className={`rounded-xl border p-3 ${onBreak ? "bg-amber-50 border-amber-200" : "bg-slate-50 border-slate-200"}`}>
+                  <p className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Break</p>
+                  <p className={`text-lg font-bold mt-0.5 ${onBreak ? "text-amber-700" : "text-slate-900"}`}>
+                    {onBreak ? secondsText(liveBreakSeconds) : minutesText(a?.break_minutes ?? 0)}
+                  </p>
+                  {onBreak && <p className="text-[10px] text-amber-600 font-medium">running</p>}
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -215,7 +238,7 @@ export default function MyAttendanceTab() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
-                <thead><tr className="border-b border-slate-100">{["Date", "Status", "In", "Out", "Worked", "Late", "Source", "Remark"].map((h) => <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>)}</tr></thead>
+                <thead><tr className="border-b border-slate-100">{["Date", "Status", "In", "Out", "Worked", "Break", "Late", "Source", "Remark"].map((h) => <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>)}</tr></thead>
                 <tbody>{history.map((r) => (
                   <tr key={r.id} className="border-b border-slate-50 hover:bg-slate-50">
                     <td className="px-4 py-3 whitespace-nowrap">{fmtDate(r.attendance_date)}</td>
@@ -223,6 +246,7 @@ export default function MyAttendanceTab() {
                     <td className="px-4 py-3">{r.check_in?.slice(0, 5) || "—"}</td>
                     <td className="px-4 py-3">{r.check_out?.slice(0, 5) || "—"}</td>
                     <td className="px-4 py-3">{minutesText(r.worked_minutes)}</td>
+                    <td className="px-4 py-3">{Number(r.break_minutes) > 0 ? minutesText(r.break_minutes) : "—"}</td>
                     <td className="px-4 py-3">{Number(r.late_minutes) > 0 ? <span className="text-red-600">{minutesText(r.late_minutes)}</span> : "—"}</td>
                     <td className="px-4 py-3 text-slate-500 capitalize">{r.source || "manual"}</td>
                     <td className="px-4 py-3 text-slate-500 max-w-48 truncate" title={r.remark || ""}>{r.remark || "—"}</td>
