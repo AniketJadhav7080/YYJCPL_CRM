@@ -130,14 +130,11 @@ export default function UsersPage() {
   const canToggleActive = currentRole === "super_admin" || currentRole === "director" || currentRole === "hr_manager";
   const canDelete = currentRole === "super_admin" || currentRole === "director" || currentRole === "hr_manager";
   const PROTECTED_ROLES = ["super_admin", "director", "franchise_owner"];
-  // HR may not act on Owner / Director / Franchise-Owner accounts, and the
-  // server keeps HR writes inside its own branch, so hide actions that would
-  // just fail there.
+  // HR gets the same row actions as the Owner across every branch. Only
+  // Owner / Director / Franchise-Owner accounts stay off-limits to HR.
   const canActOnRow = (profile: Profile) => {
     if (currentRole !== "hr_manager") return true;
-    if (PROTECTED_ROLES.includes(profile.role || "")) return false;
-    if (currentUserBranch && profile.branch_id !== currentUserBranch) return false;
-    return true;
+    return !PROTECTED_ROLES.includes(profile.role || "");
   };
 
   const allowedRoles = useMemo(() => {

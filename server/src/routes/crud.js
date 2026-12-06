@@ -86,7 +86,7 @@ function deptConstraint(user, cols, table, reqDept) {
 function branchConstraint(user, cols, table, readOnly = false) {
   if (isGlobalView(user, table)) return null;
   if (isSuperAdmin(user) || user.role === "accountant" || user.role === "director") return null;
-  if (user.role === "hr_manager" && (HRMS_TABLES.has(table) || HR_GLOBAL_TABLES.has(table) || (table === "profiles" && readOnly))) return null;
+  if (user.role === "hr_manager" && (HRMS_TABLES.has(table) || HR_GLOBAL_TABLES.has(table) || table === "profiles")) return null;
   if (user.role === "operational_executive" && HRMS_TABLES.has(table)) return null;
   // Employee records are the name/photo lookup source for attendance, payroll
   // and the header avatar. Let any signed-in staff member read them regardless
@@ -463,11 +463,8 @@ export function crudRouter(table) {
         return res.status(400).json({ error: "Department cannot be empty" });
       }
       if (!isSuperAdmin(req.user) && req.user.role !== "director" && !(table === "documents" && DOCUMENT_ADMIN_ROLES.has(req.user.role))) {
-        // HR may keep a profile in its own branch, but cannot move users into
-        // another branch.
-        if (table === "profiles" && req.user.role === "hr_manager") {
-          if (body.branch_id !== undefined && body.branch_id !== req.user.branch_id) delete body.branch_id;
-        } else {
+        // HR manages users across all branches, same as the Owner.
+        if (req.user.role !== "hr_manager" || (table !== "profiles" && table !== "employees")) {
           delete body.branch_id;
         }
       }

@@ -256,7 +256,7 @@ router.delete("/users/:id", authMiddleware, async (req, res) => {
     if (target[0].role === "franchise_owner" && req.user.role === "hr_manager") {
       return res.status(403).json({ error: "Only the Owner can delete Franchise-Owner accounts" });
     }
-    if (req.user.role !== "super_admin") {
+    if (!["super_admin", "hr_manager"].includes(req.user.role)) {
       const rows = [target[0]];
       if (!rows.length) return res.status(404).json({ error: "User not found" });
       if (!rows[0].branch_id || !req.user.branch_id || rows[0].branch_id !== req.user.branch_id) {

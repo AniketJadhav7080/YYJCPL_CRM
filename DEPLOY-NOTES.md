@@ -13,7 +13,7 @@
 - **HR can manage anyone's break:** HRMS → **Attendance → Live Board** now has a **On break / Off break** action for each employee in a card drill-down (today only).
 - **Delete attendance (HR/Owner):** a **Delete** action is available in **Day Register** rows and in the Live Board card drill-down. It asks for confirmation, respects a closed month, and is written to the Audit Trail. Use it when an employee checked in but is actually on leave, then record the leave normally.
 - **Clickable Live Board cards:** every summary card (Total, In office, On break, Checked out, Leave, Not marked, Missing check-out) opens the list of employees in that group, with their times, break duration and actions.
-- **HR gets Owner-level user actions:** in User Management, HR can now **Change Role**, reset **Password**, **Deactivate/Activate** and **Delete** users, and change department/branch within its own branch. HR can never modify, assign or delete Owner / Director / Franchise-Owner accounts.
+- **HR gets Owner-level user actions:** in User Management, HR can now **Change Role**, reset **Password**, **Deactivate/Activate** and **Delete** users for every branch, and change department/branch. HR can never modify, assign or delete Owner / Director / Franchise-Owner accounts.
 - **Audit diagnostics:** if the Audit Trail still fails on a host, the page now prints the SQL error code/message under the banner so the cause is visible without PM2 access. The endpoint also falls back to a plain read if ordering fails.
 
 ### Duplicate attendance fix (latest)
