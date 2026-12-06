@@ -8,6 +8,14 @@
 
 ## 1. What changed in this build
 
+### HR controls + live board drill-down (latest)
+- **HR can manage breaks like staff:** in HRMS → **My Attendance**, HR/Owner see **Start Break / End Break** even when the day was pre-marked by HR with a check-out time. Ending the break deducts the break minutes from worked time.
+- **HR can manage anyone's break:** HRMS → **Attendance → Live Board** now has a **On break / Off break** action for each employee in a card drill-down (today only).
+- **Delete attendance (HR/Owner):** a **Delete** action is available in **Day Register** rows and in the Live Board card drill-down. It asks for confirmation, respects a closed month, and is written to the Audit Trail. Use it when an employee checked in but is actually on leave, then record the leave normally.
+- **Clickable Live Board cards:** every summary card (Total, In office, On break, Checked out, Leave, Not marked, Missing check-out) opens the list of employees in that group, with their times, break duration and actions.
+- **HR gets Owner-level user actions:** in User Management, HR can now **Change Role**, reset **Password**, **Deactivate/Activate** and **Delete** users, and change department/branch within its own branch. HR can never modify, assign or delete Owner / Director / Franchise-Owner accounts.
+- **Audit diagnostics:** if the Audit Trail still fails on a host, the page now prints the SQL error code/message under the banner so the cause is visible without PM2 access. The endpoint also falls back to a plain read if ordering fails.
+
 ### Duplicate attendance fix (latest)
 - **No more `ER_DUP_ENTRY 1062` on attendance:** Check In, HR **Mark Attendance**, and **Correction approval** now use an idempotent `INSERT … ON DUPLICATE KEY UPDATE` against `uq_emp_att (employee_id, attendance_date)`. A double-click, two tabs, or two HR users acting at the same time now returns a clear `409` (“You have already checked in today.”) instead of a `500`.
 - The unique key stays as is; no data cleanup is required.
@@ -213,3 +221,7 @@ Non-zero counts + empty UI ⇒ old API code still in memory (`pm2 restart crm-ap
 29. **HRMS → Audit** → the Audit Trail loads with entries and user names (no “Could not load audit logs”).
 30. **HRMS → Attendance → Live Board (as HR)** → any employee currently on break shows the running “On break Xm Ys” duration.
 31. **Double Check In** → click Check In twice quickly (or in two tabs) → one attendance row, first request succeeds, the second shows “You have already checked in today.” — no 500 error.
+32. **HR → My Attendance** → Start Break / End Break are visible even if HR was marked present manually for the full day; the Break card shows the running and completed duration.
+33. **HR → Attendance → Live Board** → click **Total** (or any card) → a list opens with exactly the employees counted in that card; each employee row has On break / Off break and Delete.
+34. **HR → Attendance → Day Register** → a present row has **Delete**; confirm → the row is removed and the Audit Trail records the deletion.
+35. **HR → User Management** → Change Role / Password / Deactivate / Delete work for HR, but Owner/Director/Franchise-Owner rows show no actions for HR.

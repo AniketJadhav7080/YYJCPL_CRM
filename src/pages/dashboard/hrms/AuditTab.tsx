@@ -183,6 +183,7 @@ export default function AuditTab() {
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [moduleFilter, setModuleFilter] = useState("");
   const [actionFilter, setActionFilter] = useState("");
   const [userFilter, setUserFilter] = useState("");
@@ -193,8 +194,12 @@ export default function AuditTab() {
     try {
       const res = await api<{ data: AuditRow[] }>("/api/attendance/audit-logs?limit=500");
       setRows(res.data || []);
-      setError(null);
-    } catch (e: any) { setError(e.message); }
+      setError(null); setErrorDetail(null);
+    } catch (e: any) {
+      setError(e.message);
+      const code = e?.body?.code ? `[${e.body.code}] ` : "";
+      setErrorDetail(e?.body?.detail ? `${code}${e.body.detail}` : null);
+    }
     setLoading(false);
   };
 
@@ -253,7 +258,12 @@ export default function AuditTab() {
         </select>
         {(moduleFilter || actionFilter || userFilter) && <button onClick={() => { setModuleFilter(""); setActionFilter(""); setUserFilter(""); }} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">Clear</button>}
       </div>
-      {error && <div className="mx-5 mt-4 bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{error}</div>}
+      {error && (
+        <div className="mx-5 mt-4 bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">
+          <p>{error}</p>
+          {errorDetail && <p className="mt-1 text-[11px] font-mono text-red-600/80 break-all">{errorDetail}</p>}
+        </div>
+      )}
       {loading ? <p className="text-sm text-slate-500 p-5">Loading...</p> : filtered.length === 0 ? (
         <div className="text-center py-12 text-slate-500">
           <ShieldCheck size={36} className="mx-auto text-slate-300 mb-2" />

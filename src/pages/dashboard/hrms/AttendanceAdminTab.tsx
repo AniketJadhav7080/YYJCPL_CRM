@@ -52,6 +52,8 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
   const [regDept, setRegDept] = useState("");
   const [regStatus, setRegStatus] = useState("");
   const [nowMs, setNowMs] = useState(Date.now());
+  const [cardKey, setCardKey] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const [markOpen, setMarkOpen] = useState(false);
   const [mark, setMark] = useState({ from_date: istToday(), to_date: istToday(), status: "present", check_in: "10:00", check_out: "19:00", remark: "", all: true, ids: [] as string[] });
@@ -194,6 +196,42 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
 
   const total = (key: string) => monthly.reduce((s, r) => s + (Number(r[key]) || 0), 0);
 
+  const employeeBreak = async (row: LiveRow, action: "break-start" | "break-end") => {
+    if (!row.attendance?.id) return;
+    setBusyId(row.attendance.id); setError(null);
+    try {
+      await api(`/api/attendance/records/${row.attendance.id}/${action}`, { method: "POST" });
+      await loadLive(date, true);
+      setNotice(action === "break-start" ? `${row.full_name} is on break.` : `${row.full_name}'s break ended.`);
+    } catch (e: any) { setError(e.message); }
+    setBusyId(null);
+  };
+
+  const removeAttendance = async (id: string, name: string) => {
+    if (!confirm(`Delete ${name}'s attendance record for ${fmtDate(date)}?\n\nThis removes the check-in/out so the day can be marked as leave or corrected. This cannot be undone.`)) return;
+    setBusyId(id); setError(null);
+    try {
+      await api(`/api/attendance/records/${id}`, { method: "DELETE" });
+      setNotice(`${name}'s attendance for ${fmtDate(date)} was deleted.`);
+      await loadLive(date, true);
+      await loadRegister(date);
+    } catch (e: any) { setError(e.message); }
+    setBusyId(null);
+  };
+
+  // Each summary card opens the list of employees it counts.
+  const CARD_DEFS = [
+    { key: "total", label: "Total employees", value: live?.summary.total ?? 0, cls: "text-slate-900", match: (_r: LiveRow) => true },
+    { key: "in", label: "In office", value: live?.summary.in ?? 0, cls: "text-green-600", match: (r: LiveRow) => r.state === "in" },
+    { key: "break", label: "On break", value: live?.summary.break ?? 0, cls: "text-amber-600", match: (r: LiveRow) => r.state === "break" },
+    { key: "out", label: "Checked out", value: live?.summary.out ?? 0, cls: "text-blue-600", match: (r: LiveRow) => r.state === "out" || r.state === "present" },
+    { key: "leave", label: "On leave", value: live?.summary.leave ?? 0, cls: "text-amber-600", match: (r: LiveRow) => r.state === "leave" },
+    { key: "absent", label: "Not marked", value: live?.summary.absent ?? 0, cls: "text-red-600", match: (r: LiveRow) => r.state === "absent" },
+    { key: "missing", label: "Missing check-out", value: (live?.summary as any)?.missing_checkout ?? 0, cls: "text-red-600", match: (r: LiveRow) => r.exception === "missed_checkout" },
+  ];
+  const cardDef = CARD_DEFS.find((c) => c.key === cardKey);
+  const cardRows = cardDef ? (live?.rows || []).filter(cardDef.match) : [];
+
   const SUB_TABS = ([
     { key: "live", label: "Live Board", icon: Users },
     { key: "register", label: "Day Register", icon: CheckCircle2 },
@@ -243,19 +281,17 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
           {live && (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 p-5 border-b border-slate-200">
-                {[
-                  { label: "Total", value: live.summary.total, cls: "text-slate-900" },
-                  { label: "In office", value: live.summary.in, cls: "text-green-600" },
-                  { label: "On break", value: live.summary.break, cls: "text-amber-600" },
-                  { label: "Checked out", value: live.summary.out, cls: "text-blue-600" },
-                  { label: "Leave", value: live.summary.leave, cls: "text-amber-600" },
-                  { label: "Not marked", value: live.summary.absent, cls: "text-red-600" },
-                  { label: "Missing check-out", value: (live.summary as any).missing_checkout ?? 0, cls: "text-red-600" },
-                ].map((c) => (
-                  <div key={c.label} className="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                {CARD_DEFS.map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    onClick={() => setCardKey(c.key)}
+                    title={`Show ${c.label.toLowerCase()}`}
+                    className="text-left rounded-xl bg-slate-50 border border-slate-200 p-3 hover:border-blue-300 hover:bg-blue-50/60 transition cursor-pointer"
+                  >
                     <p className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">{c.label}</p>
                     <p className={`text-2xl font-bold mt-0.5 ${c.cls}`}>{c.value}</p>
-                  </div>
+                  </button>
                 ))}
               </div>
               {(live.is_weekly_off || live.holiday) && (
@@ -331,7 +367,7 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
               {filteredRegister.length === 0 ? <p className="text-sm text-slate-500 p-5">No employees match these filters.</p> : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead><tr className="border-b border-slate-100">{["Employee", "Status", "In", "Out", "Worked", "Late", "Early", "Source", "Remark", "Exception"].map((h) => <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>)}</tr></thead>
+                  <thead><tr className="border-b border-slate-100">{["Employee", "Status", "In", "Out", "Worked", "Break", "Late", "Early", "Source", "Remark", "Exception", "Actions"].map((h) => <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>)}</tr></thead>
                   <tbody>{filteredRegister.map((r) => (
                     <tr key={r.id} className="border-b border-slate-50 hover:bg-slate-50">
                       <td className="px-4 py-3"><div className="flex items-center gap-2.5"><Avatar src={r.photo_url} name={r.employee_name} size={28} /><span className="font-medium whitespace-nowrap">{r.employee_name}</span></div></td>
@@ -339,11 +375,23 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
                       <td className="px-4 py-3">{r.check_in?.slice(0, 5) || "—"}</td>
                       <td className="px-4 py-3">{r.check_out?.slice(0, 5) || "—"}</td>
                       <td className="px-4 py-3">{minutesText(r.worked_minutes)}</td>
+                      <td className="px-4 py-3">{r.break_started_at ? <span className="text-amber-600 font-medium">{breakDuration(breakSeconds(r.break_started_at, nowMs))}</span> : Number(r.break_minutes) > 0 ? minutesText(r.break_minutes) : "—"}</td>
                       <td className="px-4 py-3">{Number(r.late_minutes) > 0 ? <span className="text-red-600">{r.late_minutes}m</span> : "—"}</td>
                       <td className="px-4 py-3">{Number(r.early_minutes) > 0 ? <span className="text-amber-600">{r.early_minutes}m</span> : "—"}</td>
                       <td className="px-4 py-3 text-slate-500 capitalize">{r.source || "manual"}</td>
                       <td className="px-4 py-3 text-slate-500 max-w-52 truncate" title={r.remark || ""}>{r.remark || "—"}</td>
                       <td className="px-4 py-3">{r.exception === "missed_checkout" ? <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700">Missing check-out</span> : <span className="text-slate-300">—</span>}</td>
+                      <td className="px-4 py-3">
+                        {isHr && r.marked && !r.synthetic ? (
+                          <button
+                            onClick={() => removeAttendance(r.id, r.employee_name)}
+                            disabled={busyId === r.id}
+                            className="text-xs font-medium text-red-600 hover:text-red-800 disabled:opacity-50 cursor-pointer"
+                          >
+                            {busyId === r.id ? "Deleting..." : "Delete"}
+                          </button>
+                        ) : <span className="text-slate-300">—</span>}
+                      </td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -447,6 +495,48 @@ export default function AttendanceAdminTab({ isHr }: { isHr: boolean }) {
           )}
         </Panel>
       )}
+
+      <Modal open={!!cardKey} onClose={() => setCardKey(null)} title={`${cardDef?.label ?? "Employees"} (${cardRows.length})`}>
+        {cardRows.length === 0 ? (
+          <p className="text-sm text-slate-500 py-6 text-center">No employees in this group.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 -mx-5 -my-4 max-h-[65vh] overflow-y-auto">
+            {cardRows.map((r) => {
+              const att = r.attendance;
+              const st = STATE_STYLE[r.state] || STATE_STYLE.absent;
+              const canBreak = !!att && !att.check_out && !att.punch_out_at && (att.check_in || att.punch_in_at);
+              return (
+                <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar src={r.photo_url} name={r.full_name} size={32} />
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-800 truncate">{r.full_name}</p>
+                      <p className="text-xs text-slate-500 truncate">{r.designation || "—"}{r.department ? ` · ${r.department}` : ""}</p>
+                      <p className="text-[11px] text-slate-400">
+                        {att?.check_in?.slice(0, 5) || "—"} → {att?.check_out?.slice(0, 5) || "—"}
+                        {att?.break_started_at ? ` · break ${breakDuration(breakSeconds(att.break_started_at, nowMs))}` : Number(att?.break_minutes) > 0 ? ` · break ${minutesText(Number(att.break_minutes))}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <span className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${st.cls}`}>{st.label}</span>
+                    {isHr && canBreak && (
+                      att.break_started_at ? (
+                        <button onClick={() => employeeBreak(r, "break-end")} disabled={busyId === att.id} className="px-2.5 py-1 text-xs font-medium text-amber-700 bg-amber-100 rounded-lg hover:bg-amber-200 disabled:opacity-50 cursor-pointer">Off break</button>
+                      ) : (
+                        <button onClick={() => employeeBreak(r, "break-start")} disabled={busyId === att.id} className="px-2.5 py-1 text-xs font-medium text-amber-700 bg-amber-100 rounded-lg hover:bg-amber-200 disabled:opacity-50 cursor-pointer">On break</button>
+                      )
+                    )}
+                    {isHr && att?.id && (
+                      <button onClick={() => removeAttendance(att.id, r.full_name)} disabled={busyId === att.id} className="px-2.5 py-1 text-xs font-medium text-red-600 bg-red-50 rounded-lg hover:bg-red-100 disabled:opacity-50 cursor-pointer">Delete</button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
 
       <Modal open={markOpen} onClose={() => setMarkOpen(false)} title="Mark Attendance">
         <form onSubmit={submitMark} className="space-y-4">

@@ -240,7 +240,7 @@ router.post("/create-user", authMiddleware, async (req, res) => {
 
 router.delete("/users/:id", authMiddleware, async (req, res) => {
   try {
-    if (!["super_admin", "director"].includes(req.user.role)) {
+    if (!["super_admin", "director", "hr_manager"].includes(req.user.role)) {
       return res.status(403).json({ error: "You do not have permission to delete users" });
     }
     const id = req.params.id;
@@ -252,6 +252,9 @@ router.delete("/users/:id", authMiddleware, async (req, res) => {
     }
     if (target[0].role === "director" && req.user.role !== "super_admin") {
       return res.status(403).json({ error: "Only the Super Admin can delete Director accounts" });
+    }
+    if (target[0].role === "franchise_owner" && req.user.role === "hr_manager") {
+      return res.status(403).json({ error: "Only the Owner can delete Franchise-Owner accounts" });
     }
     if (req.user.role !== "super_admin") {
       const rows = [target[0]];

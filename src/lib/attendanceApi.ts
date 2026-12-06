@@ -23,7 +23,11 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   let body: any = null;
   try { body = await res.json(); } catch { /* empty response */ }
-  if (!res.ok) throw new Error(body?.error || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(body?.error || `Request failed (${res.status})`) as Error & { body?: any; status?: number };
+    err.body = body; err.status = res.status;
+    throw err;
+  }
   return body as T;
 }
 

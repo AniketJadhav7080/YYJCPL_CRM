@@ -62,7 +62,7 @@ export default function HRMSPage() {
         })}
       </div>
 
-      {activeTab === "my" && <MyAttendanceTab />}
+      {activeTab === "my" && <MyAttendanceTab isHr={isHr} />}
       {activeTab === "employees" && isHr && <EmployeesTab />}
       {activeTab === "attendance" && <AttendanceAdminTab isHr={isHr} />}
       {activeTab === "leaves" && <LeavesTab isHr={isHr} />}

@@ -33,7 +33,7 @@ function secondsText(totalSeconds: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m ${String(s).padStart(2, "0")}s`;
 }
 
-export default function MyAttendanceTab() {
+export default function MyAttendanceTab({ isHr = false }: { isHr?: boolean }) {
   const [today, setToday] = useState<TodayData | null>(null);
   const [clock, setClock] = useState(new Date());
   const [error, setError] = useState<string | null>(null);
@@ -156,7 +156,7 @@ export default function MyAttendanceTab() {
                 {!checkedIn && (
                   <button onClick={() => act("punch-in")} disabled={busy || off} title={off ? "Today is an off day" : ""} className="flex-1 min-w-32 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"><LogIn size={16} /> Check In</button>
                 )}
-                {checkedIn && !checkedOut && !onBreak && (
+                {checkedIn && !onBreak && (!checkedOut || isHr) && (
                   <button onClick={() => act("break-start")} disabled={busy} className="flex-1 min-w-32 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-amber-700 bg-amber-100 rounded-lg hover:bg-amber-200 disabled:opacity-50 transition cursor-pointer"><Coffee size={16} /> Start Break</button>
                 )}
                 {onBreak && (
@@ -165,7 +165,7 @@ export default function MyAttendanceTab() {
                 {checkedIn && !checkedOut && (
                   <button onClick={() => act("punch-out")} disabled={busy} className="flex-1 min-w-32 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition cursor-pointer"><LogOut size={16} /> Check Out</button>
                 )}
-                {checkedOut && (
+                {checkedOut && !onBreak && (
                   <div className="flex-1 text-center px-4 py-2.5 text-sm font-medium text-slate-600 bg-slate-100 rounded-lg">Attendance completed for today</div>
                 )}
               </div>

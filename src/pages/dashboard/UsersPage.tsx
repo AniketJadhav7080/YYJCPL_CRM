@@ -124,7 +124,21 @@ export default function UsersPage() {
 
   const isSuperAdmin = currentRole === "super_admin";
 
-  const canDelete = currentRole === "super_admin" || currentRole === "director";
+  // HR gets the same user-management actions as the Owner, but never on Owner /
+  // Director / Franchise-Owner accounts (those stay Owner-only).
+  const canManageUsers = currentRole === "super_admin" || currentRole === "hr_manager";
+  const canToggleActive = currentRole === "super_admin" || currentRole === "director" || currentRole === "hr_manager";
+  const canDelete = currentRole === "super_admin" || currentRole === "director" || currentRole === "hr_manager";
+  const PROTECTED_ROLES = ["super_admin", "director", "franchise_owner"];
+  // HR may not act on Owner / Director / Franchise-Owner accounts, and the
+  // server keeps HR writes inside its own branch, so hide actions that would
+  // just fail there.
+  const canActOnRow = (profile: Profile) => {
+    if (currentRole !== "hr_manager") return true;
+    if (PROTECTED_ROLES.includes(profile.role || "")) return false;
+    if (currentUserBranch && profile.branch_id !== currentUserBranch) return false;
+    return true;
+  };
 
   const allowedRoles = useMemo(() => {
     if (currentRole === "super_admin") return USER_ROLES;
@@ -242,8 +256,6 @@ export default function UsersPage() {
     setEditModal(false); await loadUsers();
   };
 
-  const canToggleActive = currentRole === "super_admin" || currentRole === "director";
-
   const toggleActive = async (profile: Profile) => {
     if (!canToggleActive) { alert("Only admins can activate or deactivate users"); return; }
     if (profile.id === currentUserId) { alert("You cannot deactivate your own account"); return; }
@@ -353,7 +365,7 @@ export default function UsersPage() {
                     <td className="px-4 py-3 text-slate-500">{new Date(profile.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        {isSuperAdmin && <button onClick={() => {
+                        {canManageUsers && canActOnRow(profile) && <button onClick={() => {
                           const match = profile.role_label ? customRoles.find((c) => c.label === profile.role_label && c.base_role === profile.role) : null;
                           setSelected(profile);
                           setNewRole(profile.role || "recruiter");
@@ -363,9 +375,9 @@ export default function UsersPage() {
                           setNewBranch(profile.branch_id || "");
                           setEditModal(true);
                         }} className="text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">Change Role</button>}
-                        {isSuperAdmin && <button onClick={() => { setPwTarget(profile); setPwForm({ current_password: "", new_password: "", confirm_password: "" }); setPwError(null); setShowPw({ current: false, new: false, confirm: false }); setPwModal(true); }} className="flex items-center gap-1 text-xs text-amber-600 hover:text-amber-800 font-medium cursor-pointer"><Key size={12} /> Password</button>}
-                        {canToggleActive && <button onClick={() => toggleActive(profile)} className={`text-xs font-medium cursor-pointer ${profile.is_active ? "text-red-600 hover:text-red-800" : "text-green-600 hover:text-green-800"}`}>{profile.is_active ? "Deactivate" : "Activate"}</button>}
-                        {canDelete && <button onClick={() => handleDelete(profile)} className="text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer">Delete</button>}
+                        {canManageUsers && canActOnRow(profile) && <button onClick={() => { setPwTarget(profile); setPwForm({ current_password: "", new_password: "", confirm_password: "" }); setPwError(null); setShowPw({ current: false, new: false, confirm: false }); setPwModal(true); }} className="flex items-center gap-1 text-xs text-amber-600 hover:text-amber-800 font-medium cursor-pointer"><Key size={12} /> Password</button>}
+                        {canToggleActive && canActOnRow(profile) && <button onClick={() => toggleActive(profile)} className={`text-xs font-medium cursor-pointer ${profile.is_active ? "text-red-600 hover:text-red-800" : "text-green-600 hover:text-green-800"}`}>{profile.is_active ? "Deactivate" : "Activate"}</button>}
+                        {canDelete && canActOnRow(profile) && <button onClick={() => handleDelete(profile)} className="text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer">Delete</button>}
                       </div>
                     </td>
                   </tr>

@@ -15,6 +15,10 @@ const SALARY_VISIBLE_ROLES = new Set(["super_admin", "director", "hr_manager", "
 // files to any employee or branch.
 const DOCUMENT_ADMIN_ROLES = new Set(["super_admin", "hr_manager"]);
 
+// Accounts HR must never touch, even though it has the same user-management
+// actions as the Owner everywhere else.
+const PROTECTED_PROFILE_ROLES = ["super_admin", "director", "franchise_owner"];
+
 // Department ids are slugs (management, hr, ... or a custom one added by HR).
 const isDepartmentValue = (v) => typeof v === "string" && /^[a-z0-9_-]{1,64}$/i.test(v);
 
@@ -418,18 +422,33 @@ export function crudRouter(table) {
       if (table === "profiles") {
         delete body.password_hash;
         if (body.role !== undefined && !isSuperAdmin(req.user)) {
-          return res.status(403).json({ error: "Only the Super Admin can change roles" });
+          if (req.user.role !== "hr_manager") {
+            return res.status(403).json({ error: "Only the Super Admin can change roles" });
+          }
+          if (PROTECTED_PROFILE_ROLES.includes(body.role)) {
+            return res.status(403).json({ error: "HR cannot assign Owner, Director or Franchise-Owner roles" });
+          }
         }
-        const sensitive = ["email", "client_id", "department_id"];
+        if (req.user.role === "hr_manager") {
+          const target = await query("select role from profiles where id = ?", [req.params.id]);
+          if (!target.length) return res.status(404).json({ error: "Not found" });
+          if (PROTECTED_PROFILE_ROLES.includes(target[0].role)) {
+            return res.status(403).json({ error: "HR cannot modify Owner, Director or Franchise-Owner accounts" });
+          }
+        }
+        const sensitive = ["email", "client_id"];
         if (sensitive.some((k) => body[k] !== undefined) && !isSuperAdmin(req.user)) {
           return res.status(403).json({ error: "Only the Super Admin can change account linkage" });
+        }
+        if (body.department_id !== undefined && !isSuperAdmin(req.user) && !["director", "hr_manager"].includes(req.user.role)) {
+          return res.status(403).json({ error: "Only the Super Admin can change the department" });
         }
         if (req.params.id === req.user.id) {
           const selfEditable = ["full_name", "phone", "avatar_url"];
           for (const k of Object.keys(body)) {
             if (!selfEditable.includes(k)) delete body[k];
           }
-        } else if (body.is_active !== undefined && !["super_admin", "director"].includes(req.user.role)) {
+        } else if (body.is_active !== undefined && !["super_admin", "director", "hr_manager"].includes(req.user.role)) {
           return res.status(403).json({ error: "Only admins can activate or deactivate users" });
         }
       }
@@ -444,7 +463,13 @@ export function crudRouter(table) {
         return res.status(400).json({ error: "Department cannot be empty" });
       }
       if (!isSuperAdmin(req.user) && req.user.role !== "director" && !(table === "documents" && DOCUMENT_ADMIN_ROLES.has(req.user.role))) {
-        delete body.branch_id;
+        // HR may keep a profile in its own branch, but cannot move users into
+        // another branch.
+        if (table === "profiles" && req.user.role === "hr_manager") {
+          if (body.branch_id !== undefined && body.branch_id !== req.user.branch_id) delete body.branch_id;
+        } else {
+          delete body.branch_id;
+        }
       }
       // Only HR/owner can move a document to a different employee or change its
       // uploader; regular staff may edit only their own file metadata.

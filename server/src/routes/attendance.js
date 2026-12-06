@@ -498,7 +498,12 @@ router.post("/break-start", async (req, res) => {
     const rows = await query("select * from employee_attendance where employee_id = ? and attendance_date = ? limit 1", [emp.id, now.date]);
     if (!rows.length || (!rows[0].punch_in_at && !rows[0].check_in)) return res.status(400).json({ error: "Check in first." });
     if (rows[0].locked) return res.status(423).json({ error: "This month's attendance is closed. Ask HR to reopen it." });
-    if (rows[0].punch_out_at || rows[0].check_out) return res.status(400).json({ error: "You have already checked out." });
+    // HR/Owner attendance is often pre-marked for the full day, so check_out is
+    // already filled in. They still need to record breaks; the break minutes are
+    // subtracted from worked time when the break ends.
+    if ((rows[0].punch_out_at || rows[0].check_out) && !isHr(req.user)) {
+      return res.status(400).json({ error: "You have already checked out." });
+    }
     if (rows[0].break_started_at) return res.status(409).json({ error: "Break already started." });
     await query("update employee_attendance set break_started_at = ? where id = ?", [now.datetime, rows[0].id]);
     const updated = await query("select * from employee_attendance where id = ?", [rows[0].id]);
@@ -527,11 +532,92 @@ router.post("/break-end", async (req, res) => {
     const started = parseIstDateTime(row.break_started_at);
     const diff = started ? Math.max(0, Math.round((Date.now() - started.getTime()) / 60000)) : 0;
     const total = (Number(row.break_minutes) || 0) + diff;
-    await query("update employee_attendance set break_started_at = null, break_minutes = ? where id = ?", [total, row.id]);
+    // If the day was pre-marked with a check-out (common for HR/Owner), rework
+    // the worked minutes so the break is actually deducted.
+    let workedMinutes = row.worked_minutes;
+    if (row.check_in && row.check_out) {
+      const settings = await getSettings();
+      workedMinutes = computeTimes({ check_in: row.check_in, check_out: row.check_out, break_minutes: total }, settings).worked_minutes;
+    }
+    await query("update employee_attendance set break_started_at = null, break_minutes = ?, worked_minutes = ? where id = ?", [total, workedMinutes, row.id]);
     const updated = await query("select * from employee_attendance where id = ?", [row.id]);
     await audit(req.user, "employee_attendance", "break_end", row.id, row, updated[0]);
     res.json({ data: updated[0] });
   } catch (e) { console.error("[break-end]", e); res.status(500).json({ error: "Could not end break" }); }
+});
+
+// ---------------------------------------------------------------------------
+// HR/Owner attendance controls (break any employee, delete a record)
+// ---------------------------------------------------------------------------
+async function attendanceRecord(id, res) {
+  const rows = await query("select * from employee_attendance where id = ? limit 1", [id]);
+  if (!rows.length) {
+    res.status(404).json({ error: "Attendance record not found" });
+    return null;
+  }
+  const row = rows[0];
+  const date = String(row.attendance_date).slice(0, 10);
+  if (date !== todayStr()) {
+    res.status(400).json({ error: "Breaks can only be recorded for today." });
+    return null;
+  }
+  await assertOpen(monthOf(date));
+  if (row.locked) {
+    res.status(423).json({ error: "This month's attendance is closed. Reopen it first." });
+    return null;
+  }
+  return row;
+}
+
+router.post("/records/:id/break-start", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can manage breaks for employees" });
+    const row = await attendanceRecord(req.params.id, res);
+    if (!row) return;
+    if (!row.punch_in_at && !row.check_in) return res.status(400).json({ error: "This employee has not checked in." });
+    if (row.punch_out_at || row.check_out) return res.status(400).json({ error: "This employee has already checked out." });
+    if (row.break_started_at) return res.status(409).json({ error: "Break already started." });
+    await query("update employee_attendance set break_started_at = ? where id = ?", [nowIst().datetime, row.id]);
+    const updated = await query("select * from employee_attendance where id = ?", [row.id]);
+    await audit(req.user, "employee_attendance", "break_start", row.id, row, updated[0]);
+    res.json({ data: updated[0] });
+  } catch (e) { console.error("[admin break-start]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not start break" }); }
+});
+
+router.post("/records/:id/break-end", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can manage breaks for employees" });
+    const row = await attendanceRecord(req.params.id, res);
+    if (!row) return;
+    if (!row.break_started_at) return res.status(400).json({ error: "No break is running." });
+    const started = parseIstDateTime(row.break_started_at);
+    const diff = started ? Math.max(0, Math.round((Date.now() - started.getTime()) / 60000)) : 0;
+    const total = (Number(row.break_minutes) || 0) + diff;
+    let workedMinutes = row.worked_minutes;
+    if (row.check_in && row.check_out) {
+      const settings = await getSettings();
+      workedMinutes = computeTimes({ check_in: row.check_in, check_out: row.check_out, break_minutes: total }, settings).worked_minutes;
+    }
+    await query("update employee_attendance set break_started_at = null, break_minutes = ?, worked_minutes = ? where id = ?", [total, workedMinutes, row.id]);
+    const updated = await query("select * from employee_attendance where id = ?", [row.id]);
+    await audit(req.user, "employee_attendance", "break_end", row.id, row, updated[0]);
+    res.json({ data: updated[0] });
+  } catch (e) { console.error("[admin break-end]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not end break" }); }
+});
+
+router.delete("/records/:id", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can delete attendance" });
+    const rows = await query("select * from employee_attendance where id = ? limit 1", [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: "Attendance record not found" });
+    const row = rows[0];
+    const date = String(row.attendance_date).slice(0, 10);
+    await assertOpen(monthOf(date));
+    if (row.locked) return res.status(423).json({ error: "This month's attendance is closed. Reopen it first." });
+    await query("delete from employee_attendance where id = ?", [row.id]);
+    await audit(req.user, "employee_attendance", "delete", row.id, row, null, String(req.body?.reason || "").trim() || null);
+    res.json({ ok: true });
+  } catch (e) { console.error("[delete attendance]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not delete attendance" }); }
 });
 
 // ---------------------------------------------------------------------------
@@ -1802,7 +1888,14 @@ router.get("/audit-logs", async (req, res) => {
     // while an older profiles table may use the server default collation. A
     // cross-collation join fails with "Illegal mix of collations" on some hosts.
     // Fetch the names separately instead.
-    const rows = await query("select * from audit_logs order by created_at desc limit ?", [limit]);
+    let rows;
+    try {
+      rows = await query("select * from audit_logs order by created_at desc limit ?", [limit]);
+    } catch (orderErr) {
+      // Older/partial audit tables may miss created_at. Still show the rows.
+      console.error("[audit logs order]", orderErr);
+      rows = await query("select * from audit_logs limit ?", [limit]);
+    }
     const ids = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
     const names = new Map();
     try {
@@ -1826,6 +1919,10 @@ router.get("/audit-logs", async (req, res) => {
       error: missing
         ? "Audit table is missing on this database. Run mysql/attendance-advanced.sql."
         : "Could not load audit logs",
+      // Diagnostics for HR only: the UI shows this so an on-site admin can tell
+      // us exactly which SQL error the production database is hitting.
+      code: e?.code || e?.errno || null,
+      detail: String(e?.sqlMessage || e?.message || "").slice(0, 300) || null,
     });
   }
 });
