@@ -1883,18 +1883,21 @@ router.post("/payroll/generate", async (req, res) => {
 router.get("/audit-logs", async (req, res) => {
   try {
     if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can view audit logs" });
-    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+    // Integer only (validated + clamped), inlined into the SQL. Some production
+    // MySQL/MariaDB builds reject a bound parameter in LIMIT with
+    // "ER_WRONG_ARGUMENTS: Incorrect arguments to mysqld_stmt_execute".
+    const limit = Math.floor(Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000));
     // Do not join profiles here: audit_logs is created with utf8mb4_unicode_ci
     // while an older profiles table may use the server default collation. A
     // cross-collation join fails with "Illegal mix of collations" on some hosts.
     // Fetch the names separately instead.
     let rows;
     try {
-      rows = await query("select * from audit_logs order by created_at desc limit ?", [limit]);
+      rows = await query(`select * from audit_logs order by created_at desc limit ${limit}`);
     } catch (orderErr) {
       // Older/partial audit tables may miss created_at. Still show the rows.
       console.error("[audit logs order]", orderErr);
-      rows = await query("select * from audit_logs limit ?", [limit]);
+      rows = await query(`select * from audit_logs limit ${limit}`);
     }
     const ids = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
     const names = new Map();
