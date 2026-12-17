@@ -3,7 +3,7 @@ import DataTable, { type Column } from "../../../components/DataTable";
 import Modal from "../../../components/Modal";
 import Avatar from "../../../components/Avatar";
 import { useCrud } from "../../../lib/useCrud";
-import { EMPLOYEE_DEPARTMENTS } from "../../../lib/attendanceApi";
+import { api, EMPLOYEE_DEPARTMENTS, currentMonth } from "../../../lib/attendanceApi";
 import { Upload, X } from "lucide-react";
 
 interface Employee {
@@ -27,6 +27,7 @@ export default function EmployeesTab() {
   const [form, setForm] = useState(defaultForm);
   const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
   const [allProfiles, setAllProfiles] = useState<any[]>([]);
+  const [leaveInfo, setLeaveInfo] = useState<any | null>(null);
 
   useEffect(() => {
     supabase.from("employees").select("id, full_name, photo_url, status").order("full_name", { ascending: true }).limit(1000)
@@ -52,9 +53,13 @@ export default function EmployeesTab() {
     { key: "status", label: "Status" },
   ];
 
-  const openAdd = () => { setEditing(null); setForm(defaultForm); setModalOpen(true); setFormError(null); };
+  const openAdd = () => { setEditing(null); setForm(defaultForm); setLeaveInfo(null); setModalOpen(true); setFormError(null); };
   const openEdit = (item: Employee) => {
     setEditing(item);
+    setLeaveInfo(null);
+    api<{ data: any[] }>(`/api/attendance/leave-entitlements?month=${currentMonth()}&employee_id=${item.id}`)
+      .then((r) => setLeaveInfo(r.data?.[0] || null))
+      .catch(() => setLeaveInfo(null));
     setForm({
       employee_code: item.employee_code || "", full_name: item.full_name, email: item.email || "",
       phone: item.phone || "", department: item.department || "", designation: item.designation || "",
@@ -191,6 +196,23 @@ export default function EmployeesTab() {
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Joining Date</label><input type="date" value={form.joining_date} onChange={(e) => setForm({ ...form, joining_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Monthly Salary</label><input type="number" value={form.monthly_salary} onChange={(e) => setForm({ ...form, monthly_salary: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" /></div>
           </div>
+          {editing && (
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5 text-xs text-slate-600 space-y-1">
+              <p className="font-semibold text-slate-700">Employee profile · Monthly Paid Leave ({currentMonth()})</p>
+              {leaveInfo ? (
+                <>
+                  <p>
+                    Entitled <span className="font-semibold text-slate-800">{Number(leaveInfo.entitled)}</span> ·
+                    Used <span className="font-semibold text-amber-700">{Number(leaveInfo.used)}</span> ·
+                    Remaining <span className="font-semibold text-green-700">{Number(leaveInfo.remaining)}</span>
+                    {leaveInfo.is_override ? " · Custom quota set by HR/Owner" : " · Default quota"}
+                  </p>
+                  <p>Weekly off: {leaveInfo.is_it ? "Saturday + Sunday (IT team, flexible timing)" : "Sunday only (Saturday working)"} · Paid leave resets monthly; unused days lapse.</p>
+                </>
+              ) : <p className="text-slate-400">Loading paid leave details...</p>}
+              <p className="text-[11px] text-slate-400">Change the monthly quota in HRMS → Settings → Monthly Paid Leave Entitlements.</p>
+            </div>
+          )}
           {formError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{formError}</div>}
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition cursor-pointer">Cancel</button>

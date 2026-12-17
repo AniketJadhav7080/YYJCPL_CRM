@@ -8,7 +8,23 @@
 
 ## 1. What changed in this build
 
-### CRM Tracker + Proposal Letters + Employee CRM Report (latest)
+### Monthly Paid Leave policy (latest)
+- **Old 12 Medical + 12 Casual per financial year is replaced by month-wise “Paid Leave”.** Leave type in the UI is now **Paid Leave** or **Unpaid Leave (LWP)**. Legacy medical/casual rows are treated as Paid Leave automatically (no data migration needed).
+- **Defaults:** **IT Department** = 0 paid leaves/month, **Saturday + Sunday off**, and **flexible timing** (worked hours are recorded, but no late/early penalty and no fixed 10:00–19:00 shift). **All other employees** = 1 paid leave/month and **Sunday off only (Saturday is a working day)**.
+- **HR/Owner can set each employee’s monthly quota individually:** HRMS → **Settings → Monthly Paid Leave Entitlements**. Pick the month, enter any quota (0, 1, 2 …), optional note, Save. “Default” rows follow the department default; custom rows show **Custom** and can be reset with the reset button. Each change is audited.
+- **Month-wise reset:** entitlement is per calendar month (`YYYY-MM`). Unused days lapse at month end — **no carry-forward**. A leave spanning two months is checked against each month’s separate quota.
+- **Visible on the employee profile:** HRMS → **Employees → Edit** shows the selected month’s entitlement, used and remaining, plus the employee’s weekly-off/flexible-timing policy. Employees see their own monthly entitlement/used/remaining under **My Attendance → Monthly Paid Leave**, and in **Leaves → Monthly Paid Leave** (with a month picker). Pending paid leave is shown as reserved days.
+- **Approvals:** Team Leader → HR flow is unchanged. Paid leave approval is blocked if the employee would exceed that month’s quota; Unpaid (LWP) leave does not consume paid quota.
+- **New tables:** `leave_policy` (defaults) and `leave_entitlements` (per-employee/month overrides). Monthly balances also sync into existing `leave_balances` (`leave_type='paid'`, `leave_year='YYYY-MM'`).
+
+**Deploy steps for this build (in addition to the usual unzip + restart):**
+1. Extract `yyjcpl-crm-mysql.zip` at the project root (`/home/ubuntu/crm-app-new`) with `unzip -o`.
+2. If not done yet for the previous build, run `npm install --omit=dev` in both the project root and `server/` (for `nodemailer`).
+3. Run the new idempotent migration on the production DB: `mysql -u <user> -p <db> < mysql/monthly-paid-leave.sql` (creates `leave_policy` + `leave_entitlements`; does not alter or drop existing tables).
+4. `pm2 restart crm-api` and `pm2 flush crm-api`. Hard-refresh the browser (Ctrl+Shift+R).
+5. Open HRMS → Settings to confirm defaults; adjust individual quotas for the current month if needed.
+
+### CRM Tracker + Proposal Letters + Employee CRM Report (previous build)
 - **Company click → CRM Tracker (default tab):** opening any company in **Clients** now shows the 360° tracker first:
   - **Task kiske through aaya (source):** lead / referral / website / cold call / inbound / existing client / other + reference person or campaign.
   - **7-step flow:** Task Lead → Follow Up → Proposal Sent → Proposal Signed → Project Start → Project Mid → Project Closed, with reached steps ticked and their timestamp.
@@ -65,7 +81,7 @@
   - **Manual / bulk marking** – mark Present/Absent/Holiday for one employee or all active employees across a date range. Leave is recorded only through the Leaves module so balances and auditing stay correct.
   - **Monthly summary & close** – present / paid leave / LWP / absent / late / early / payable days, **attendance %**, **missing check-out days**, and automatic **pattern flags** (`Frequent late arrival` at 3+ late, `Frequent early departure` at 3+ early, `N missing check-out(s)`); close (lock) a month and reopen with a mandatory audited reason.
   - **Corrections queue** – Team Leader → HR approval; final approval writes the corrected times into attendance.
-- **Leaves:** 12 Medical + 12 Casual per financial year (April–March, resets 1 April, no carry-forward). Approval chain is **Team Leader → HR**; if the employee has no team leader it goes straight to HR. Final HR approval deducts the balance and writes a ledger entry. Leave requests cannot be cancelled from Leave Records; HR uses **Reject** in the approval queue instead.
+- **Leaves:** Team Leader → HR approval chain; if the employee has no team leader it goes straight to HR. Leave requests cannot be cancelled from Leave Records; HR uses **Reject** in the approval queue instead. *(Superseded by the Monthly Paid Leave policy at the top of this file: 12 Medical + 12 Casual per year is no longer used.)*
 - **Holidays:** HR-managed calendar (add/delete). Weekly offs are configured in Settings (Sat + Sun by default; Saturday can be made working later).
 - **Reports:** Daily register, monthly summary, department comparison, late/early, leave & LWP, **missing check-outs**, audit log. Each report exports to **CSV** and **Excel** and prints. Missing check-outs only flags a punched-in day after office hours on the current day, or for any earlier date, so people still working are not flagged.
 - **Dashboard analytics (HR / Owner / Director):** the HR dashboard now shows **Late Today**, **Early Departures**, **Pending Actions** (pending leaves + corrections + missing check-outs), and **Attendance This Month** cards alongside Present/Absent/Leave; the late and early cards open an employee drill-down. A **Monthly Analytics** panel shows attendance %, present/paid-leave/LWP/late/missing check-out totals and a per-department table, and a **Headcount** panel shows total/active/inactive plus department breakdown. Total Employees shows active/inactive in its subtitle.
@@ -108,7 +124,9 @@ No permission data lives in the DB — all access rules are in `server/src/confi
 
 ## 2. Database change (run once)
 
-Run **all three** files below against the production DB, in this order. All are idempotent and safe to re-run. **Do NOT run `mysql/schema.sql`** — it is reference only and would recreate/drop tables on a live DB.
+Run **all** migration files below against the production DB, in this order. All are idempotent and safe to re-run. **Do NOT run `mysql/schema.sql`** — it is reference only and would recreate/drop tables on a live DB.
+
+For the monthly paid-leave build, also run `mysql/monthly-paid-leave.sql` **after** `attendance-advanced.sql` (creates `leave_policy` and `leave_entitlements`; additive only).
 
 ### 2a. Attendance module — `mysql/attendance-advanced.sql`
 

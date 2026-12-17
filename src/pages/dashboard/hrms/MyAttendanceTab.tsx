@@ -16,8 +16,19 @@ interface Attendance {
 interface TodayData {
   settings: Settings; employee: Employee | null; today: string;
   attendance: Attendance | null; is_holiday: boolean; holiday: { name: string } | null; is_weekly_off: boolean;
+  is_flexible_time?: boolean;
 }
-interface LeaveBalance { leave_type: string; entitled: number; used: number; leave_year: string; }
+interface LeaveBalance {
+  leave_type: string; entitled: number; used: number; leave_year: string;
+  period_month?: string; remaining?: number; reserved?: number; available?: number;
+  is_override?: boolean; default_days?: number;
+}
+function monthText(m: string | null | undefined) {
+  const s = String(m || "").slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(s)) return s || "—";
+  const [y, mo] = s.split("-").map(Number);
+  return new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+}
 
 // break_started_at is stored as an India-time datetime string.
 function breakSeconds(started: string | null | undefined, now: Date): number {
@@ -51,7 +62,7 @@ export default function MyAttendanceTab({ isHr = false }: { isHr?: boolean }) {
       const res = await api<{ data: TodayData }>("/api/attendance/today");
       setToday(res.data);
       if (res.data.employee) {
-        const bal = await api<{ data: LeaveBalance[] }>(`/api/attendance/leave-balances?employee_id=${res.data.employee.id}`).catch(() => null);
+        const bal = await api<{ data: LeaveBalance[] }>(`/api/attendance/leave-balances?employee_id=${res.data.employee.id}&month=${currentMonth()}`).catch(() => null);
         setBalances(bal?.data || []);
         const sum = await api<{ data: any[] }>(`/api/attendance/monthly-summary?month=${currentMonth()}&employee_id=${res.data.employee.id}`).catch(() => null);
         setSummary(sum?.data?.[0] || null);
@@ -122,7 +133,11 @@ export default function MyAttendanceTab({ isHr = false }: { isHr?: boolean }) {
             <div className="p-6 border-b lg:border-b-0 lg:border-r border-slate-200">
               <p className="text-sm text-slate-500">{dateStr}</p>
               <p className="text-4xl font-bold text-slate-900 tabular-nums tracking-tight mt-1">{timeStr}</p>
-              <p className="text-xs text-slate-400 mt-1">Office hours {today.settings.office_start?.slice(0, 5)} – {today.settings.office_end?.slice(0, 5)} · {today.settings.grace_minutes} min grace</p>
+              <p className="text-xs text-slate-400 mt-1">
+                {today.is_flexible_time
+                  ? "Flexible timing · Saturday & Sunday off (IT Department)"
+                  : `Office hours ${today.settings.office_start?.slice(0, 5)} – ${today.settings.office_end?.slice(0, 5)} · ${today.settings.grace_minutes} min grace · Sunday off`}
+              </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 {off && <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-700">{today.is_holiday ? `Holiday: ${today.holiday?.name || ""}` : "Weekly off"}</span>}
                 {a && <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${a.status === "present" ? "bg-green-100 text-green-700" : a.status === "leave" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{a.status}</span>}
@@ -171,8 +186,10 @@ export default function MyAttendanceTab({ isHr = false }: { isHr?: boolean }) {
               </div>
               <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
                 <span>
-                  {a && Number(a.late_minutes) > 0 ? <span className="text-red-600 font-medium">Late by {minutesText(a.late_minutes)}</span> : checkedIn ? <span className="text-green-600 font-medium">On time</span> : "Not checked in"}
-                  {a && Number(a.early_minutes) > 0 ? <span className="text-amber-600 font-medium ml-2">Early by {minutesText(a.early_minutes)}</span> : null}
+                  {a && Number(a.late_minutes) > 0 ? <span className="text-red-600 font-medium">Late by {minutesText(a.late_minutes)}</span>
+                    : checkedIn && today.is_flexible_time ? <span className="text-green-600 font-medium">Flexible timing</span>
+                    : checkedIn ? <span className="text-green-600 font-medium">On time</span> : "Not checked in"}
+                  {!today.is_flexible_time && a && Number(a.early_minutes) > 0 ? <span className="text-amber-600 font-medium ml-2">Early by {minutesText(a.early_minutes)}</span> : null}
                 </span>
                 <button onClick={() => { setCorrectionOpen(true); setCorrectionMsg(null); setCorrection((c) => ({ ...c, attendance_date: istToday() })); }} className="flex items-center gap-1 text-blue-600 hover:text-blue-800 font-medium cursor-pointer"><PenLine size={13} /> Request correction</button>
               </div>
@@ -183,24 +200,29 @@ export default function MyAttendanceTab({ isHr = false }: { isHr?: boolean }) {
 
       {today.employee && (
         <div className="grid lg:grid-cols-3 gap-6">
-          <Panel title="Leave Balance" className="lg:col-span-1">
+          <Panel title="Monthly Paid Leave" className="lg:col-span-1">
             <div className="p-5 space-y-3">
               {balances.length === 0 ? <p className="text-sm text-slate-500">No leave balance yet.</p> : balances.map((b) => {
-                const left = Number(b.entitled) - Number(b.used);
+                const entitled = Number(b.entitled) || 0;
+                const used = Number(b.used) || 0;
+                const left = b.remaining != null ? Number(b.remaining) : Math.max(0, entitled - used);
                 return (
                   <div key={b.leave_type}>
                     <div className="flex items-center justify-between text-sm mb-1">
-                      <span className="font-medium text-slate-700 capitalize">{b.leave_type} leave</span>
-                      <span className="text-slate-500">{left} / {Number(b.entitled)} left</span>
+                      <span className="font-medium text-slate-700">Paid Leave</span>
+                      <span className="text-slate-500">{left} remaining / {entitled} entitled</span>
                     </div>
                     <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                      <div className="h-full bg-blue-500" style={{ width: `${Math.min(100, (Number(b.used) / Math.max(1, Number(b.entitled))) * 100)}%` }} />
+                      <div className="h-full bg-blue-500" style={{ width: `${Math.min(100, (used / Math.max(1, entitled)) * 100)}%` }} />
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">Financial year {b.leave_year} · resets on 1 April</p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      {monthText(b.period_month || b.leave_year)} · Used {used} · Entitled {entitled}{b.is_override ? " (custom)" : " (default)"}
+                    </p>
+                    {Number(b.reserved) > 0 && <p className="text-[11px] text-amber-600 mt-0.5">{b.reserved} day(s) pending approval · {b.available ?? left} available</p>}
                   </div>
                 );
               })}
-              <p className="text-xs text-slate-400 pt-2 border-t border-slate-100">Leave is credited for the April–March financial year and does not carry forward.</p>
+              <p className="text-xs text-slate-400 pt-2 border-t border-slate-100">Paid leave is month-wise and resets on the 1st of every month. Unused days lapse at month end — no carry-forward. Default: IT team 0, others 1 per month.</p>
             </div>
           </Panel>
 

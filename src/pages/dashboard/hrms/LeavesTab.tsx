@@ -3,14 +3,37 @@ import { Plus, Check, X, Wallet, CalendarRange, Pencil, Trash2 } from "lucide-re
 import Panel from "../../../components/Panel";
 import Modal from "../../../components/Modal";
 import Avatar from "../../../components/Avatar";
-import { api, fmtDate, loadEmployees, type Employee } from "../../../lib/attendanceApi";
+import { api, fmtDate, loadEmployees, currentMonth, type Employee } from "../../../lib/attendanceApi";
 import { useAuth } from "../../../contexts/AuthContext";
 
-interface LeaveBalance { leave_type: string; entitled: number; used: number; leave_year: string; }
+interface LeaveBalance {
+  leave_type: string; entitled: number; used: number; leave_year: string;
+  period_month?: string; remaining?: number; reserved?: number; available?: number;
+  is_override?: boolean; default_days?: number; note?: string | null;
+}
 interface Leave {
   id: string; employee_id: string; leave_type: string; from_date: string; to_date: string;
   reason: string | null; status: string; days: number | null; leave_year: string | null;
   team_leader_id: string | null; team_leader_status: string | null; created_at: string;
+}
+
+function uiType(t: string | null | undefined) {
+  const v = String(t || "").toLowerCase();
+  if (v === "holiday") return "holiday";
+  if (v === "unpaid" || v === "lwp") return "unpaid";
+  return "paid";
+}
+function typeLabel(t: string | null | undefined) {
+  const v = uiType(t);
+  if (v === "holiday") return "Holiday";
+  if (v === "unpaid") return "Unpaid Leave (LWP)";
+  return "Paid Leave";
+}
+function monthText(m: string | null | undefined) {
+  const s = String(m || "").slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(s)) return s || "—";
+  const [y, mo] = s.split("-").map(Number);
+  return new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
 export default function LeavesTab({ isHr }: { isHr: boolean }) {
@@ -21,19 +44,20 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
   const [leaves, setLeaves] = useState<Leave[]>([]);
   const [pending, setPending] = useState<Leave[]>([]);
   const [balances, setBalances] = useState<LeaveBalance[]>([]);
-  const [balanceYear, setBalanceYear] = useState("");
+  const [balanceMonth, setBalanceMonth] = useState(currentMonth());
   const [balanceEmp, setBalanceEmp] = useState("");
+  const [balanceLoaded, setBalanceLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reviewing, setReviewing] = useState<string | null>(null);
-  const [form, setForm] = useState({ employee_id: "", leave_type: "casual", from_date: "", to_date: "", reason: "" });
+  const [form, setForm] = useState({ employee_id: "", leave_type: "paid", from_date: "", to_date: "", reason: "" });
   const [filterEmp, setFilterEmp] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [editLeave, setEditLeave] = useState<Leave | null>(null);
-  const [editForm, setEditForm] = useState({ leave_type: "casual", from_date: "", to_date: "", reason: "", status: "pending" });
+  const [editForm, setEditForm] = useState({ leave_type: "paid", from_date: "", to_date: "", reason: "", status: "pending" });
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -57,21 +81,21 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
   const loadBalances = useCallback(async () => {
     if (!isHr && !employees.length) return;
     const target = isHr ? balanceEmp : "";
-    if (isHr && !target) { setBalances([]); return; }
+    if (isHr && !target) { setBalances([]); setBalanceLoaded(false); return; }
     try {
-      const q = target ? `?employee_id=${target}${balanceYear ? `&year=${balanceYear}` : ""}` : (balanceYear ? `?year=${balanceYear}` : "");
+      const q = target ? `?employee_id=${target}&month=${balanceMonth}` : `?month=${balanceMonth}`;
       const res = await api<{ data: LeaveBalance[]; year: string }>(`/api/attendance/leave-balances${q}`);
       setBalances(res.data || []);
-      if (res.year) setBalanceYear(res.year);
+      setBalanceLoaded(true);
     } catch (e: any) { setError(e.message); }
-  }, [isHr, balanceEmp, balanceYear, employees.length]);
+  }, [isHr, balanceEmp, balanceMonth, employees.length]);
 
   useEffect(() => { loadEmployees().then(setEmployees).catch(() => {}); }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadBalances(); }, [loadBalances]);
 
   const openApply = () => {
-    setForm({ employee_id: isHr ? (balanceEmp || "") : "", leave_type: "casual", from_date: "", to_date: "", reason: "" });
+    setForm({ employee_id: isHr ? (balanceEmp || "") : "", leave_type: "paid", from_date: "", to_date: "", reason: "" });
     setOpen(true); setError(null); setNotice(null);
   };
 
@@ -106,7 +130,7 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
   const openEdit = (l: Leave) => {
     setEditLeave(l);
     setEditForm({
-      leave_type: l.leave_type,
+      leave_type: uiType(l.leave_type),
       from_date: String(l.from_date).slice(0, 10),
       to_date: String(l.to_date).slice(0, 10),
       reason: l.reason || "",
@@ -130,7 +154,7 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
   };
 
   const removeLeave = async (l: Leave) => {
-    if (!confirm(`Delete the ${l.leave_type} leave for ${empName(l.employee_id)} (${fmtDate(l.from_date)} → ${fmtDate(l.to_date)})? Approved days will be returned to the employee's balance.`)) return;
+    if (!confirm(`Delete the ${typeLabel(l.leave_type)} record for ${empName(l.employee_id)} (${fmtDate(l.from_date)} → ${fmtDate(l.to_date)})? Approved paid days will be returned to the employee's balance.`)) return;
     setDeletingId(l.id); setError(null);
     try {
       await api(`/api/attendance/leaves/${l.id}`, { method: "DELETE" });
@@ -147,30 +171,37 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
       {notice && <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-2.5 rounded-lg text-sm">{notice}</div>}
 
       <div className="grid lg:grid-cols-3 gap-6">
-        <Panel title="Leave Balance" className="lg:col-span-1">
+        <Panel title="Monthly Paid Leave" className="lg:col-span-1">
           <div className="p-5 space-y-3">
+            <input type="month" value={balanceMonth} onChange={(e) => { if (e.target.value) setBalanceMonth(e.target.value); }} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
             {isHr && (
               <select value={balanceEmp} onChange={(e) => setBalanceEmp(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="">Select employee</option>
                 {employees.filter((e) => e.status === "active").map((e) => <option key={e.id} value={e.id}>{e.full_name}</option>)}
               </select>
             )}
-            {isHr && !balanceEmp ? <p className="text-sm text-slate-500 py-2">Choose an employee to view their balance.</p> : balances.length === 0 ? <p className="text-sm text-slate-500 py-2">Loading balance...</p> : balances.map((b) => {
-              const left = Number(b.entitled) - Number(b.used);
+            {isHr && !balanceEmp ? <p className="text-sm text-slate-500 py-2">Choose an employee to view their balance.</p> : !balanceLoaded ? <p className="text-sm text-slate-500 py-2">Loading balance...</p> : balances.length === 0 ? <p className="text-sm text-slate-500 py-2">No leave balance for this month.</p> : balances.map((b) => {
+              const entitled = Number(b.entitled) || 0;
+              const used = Number(b.used) || 0;
+              const left = b.remaining != null ? Number(b.remaining) : Math.max(0, entitled - used);
+              const available = b.available != null ? Number(b.available) : left;
               return (
                 <div key={b.leave_type}>
                   <div className="flex items-center justify-between text-sm mb-1">
-                    <span className="font-medium text-slate-700 capitalize">{b.leave_type} leave</span>
-                    <span className="text-slate-500">{left} / {Number(b.entitled)} left</span>
+                    <span className="font-medium text-slate-700">Paid Leave</span>
+                    <span className="text-slate-500">{left} remaining / {entitled} entitled</span>
                   </div>
                   <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                    <div className="h-full bg-blue-500" style={{ width: `${Math.min(100, (Number(b.used) / Math.max(1, Number(b.entitled))) * 100)}%` }} />
+                    <div className="h-full bg-blue-500" style={{ width: `${Math.min(100, (used / Math.max(1, entitled)) * 100)}%` }} />
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-1">Used {Number(b.used)} · FY {b.leave_year}</p>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {monthText(b.period_month || b.leave_year)} · Used {used} · Entitled {entitled}{b.is_override ? " (custom)" : " (default)"}
+                  </p>
+                  {Number(b.reserved) > 0 && <p className="text-[11px] text-amber-600 mt-0.5">{b.reserved} day(s) pending approval · {available} available to apply</p>}
                 </div>
               );
             })}
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-100 text-xs text-slate-400"><Wallet size={13} /> 12 Medical + 12 Casual per financial year (April–March). No carry-forward.</div>
+            <div className="flex items-start gap-2 pt-2 border-t border-slate-100 text-xs text-slate-400"><Wallet size={13} className="mt-0.5 shrink-0" /> Paid leave is month-wise and resets on the 1st. Unused days lapse at month end (no carry-forward). Default: IT team 0, others 1 per month; HR/Owner can change the quota in Settings.</div>
           </div>
         </Panel>
 
@@ -192,7 +223,7 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
                     <Avatar src={empPhoto(l.employee_id)} name={empName(l.employee_id)} size={32} />
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-slate-800">{empName(l.employee_id)}</p>
-                      <p className="text-xs text-slate-500 capitalize">{l.leave_type} · {fmtDate(l.from_date)} → {fmtDate(l.to_date)} · {l.days ?? "—"} day(s){l.reason ? ` · ${l.reason}` : ""}</p>
+                      <p className="text-xs text-slate-500">{typeLabel(l.leave_type)} · {fmtDate(l.from_date)} → {fmtDate(l.to_date)} · {l.days ?? "—"} day(s){l.reason ? ` · ${l.reason}` : ""}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -233,7 +264,7 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
               <tbody>{filtered.map((l) => (
                 <tr key={l.id} className="border-b border-slate-50 hover:bg-slate-50">
                   <td className="px-4 py-3"><div className="flex items-center gap-2.5"><Avatar src={empPhoto(l.employee_id)} name={empName(l.employee_id)} size={28} /><span className="font-medium whitespace-nowrap">{empName(l.employee_id)}</span></div></td>
-                  <td className="px-4 py-3 capitalize">{l.leave_type}</td>
+                  <td className="px-4 py-3">{typeLabel(l.leave_type)}</td>
                   <td className="px-4 py-3 whitespace-nowrap">{fmtDate(l.from_date)}</td>
                   <td className="px-4 py-3 whitespace-nowrap">{fmtDate(l.to_date)}</td>
                   <td className="px-4 py-3">{l.days ?? "—"}</td>
@@ -269,10 +300,10 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">Leave Type</label>
             <select value={form.leave_type} onChange={(e) => setForm({ ...form, leave_type: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="casual">Casual leave (12 / year)</option>
-              <option value="medical">Medical leave (12 / year)</option>
-              <option value="unpaid">Unpaid (LWP)</option>
+              <option value="paid">Paid Leave (monthly quota)</option>
+              <option value="unpaid">Unpaid Leave (LWP)</option>
             </select>
+            <p className="text-xs text-slate-400 mt-1">Paid Leave uses the employee's monthly quota (IT: 0 by default, others: 1 by default). Unpaid leave is deducted as LWP.</p>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -288,7 +319,7 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
             <label className="block text-sm font-medium text-slate-700 mb-1">Reason</label>
             <textarea rows={3} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
-          <p className="text-xs text-slate-400">Weekly offs and holidays inside the range are not counted as leave days.</p>
+          <p className="text-xs text-slate-400">Weekly offs (as per department) and holidays inside the range are not counted as leave days. A request spanning two months is checked against each month's quota.</p>
           {error && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{error}</div>}
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
             <button type="button" onClick={() => setOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition cursor-pointer">Cancel</button>
@@ -306,9 +337,9 @@ export default function LeavesTab({ isHr }: { isHr: boolean }) {
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">Leave Type</label>
             <select value={editForm.leave_type} onChange={(e) => setEditForm({ ...editForm, leave_type: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="casual">Casual leave (12 / year)</option>
-              <option value="medical">Medical leave (12 / year)</option>
-              <option value="unpaid">Unpaid (LWP)</option>
+              <option value="paid">Paid Leave</option>
+              <option value="unpaid">Unpaid Leave (LWP)</option>
+              {editForm.leave_type === "holiday" && <option value="holiday">Holiday</option>}
             </select>
           </div>
           <div className="grid grid-cols-2 gap-4">

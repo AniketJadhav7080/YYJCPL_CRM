@@ -8,8 +8,15 @@ router.use(authMiddleware);
 
 const HR_ROLES = new Set(["super_admin", "director", "hr_manager"]);
 const isHr = (u) => HR_ROLES.has(u.role);
-const PAID_LEAVE = new Set(["medical", "casual", "holiday", "sick", "earned"]);
-const BALANCE_TYPES = ["medical", "casual"];
+const PAID_LEAVE = new Set(["paid", "medical", "casual", "holiday", "sick", "earned"]);
+const LEAVE_TYPES = ["paid", "unpaid", "holiday"];
+const BALANCE_TYPES = ["paid"];
+const DEFAULT_POLICY = {
+  paid_leave_per_month: 1,
+  it_paid_leave_per_month: 0,
+  standard_weekly_off: "0",
+  it_weekly_off: "0,6",
+};
 
 // ---------------------------------------------------------------------------
 // Date / time helpers (all attendance is anchored to India time)
@@ -70,13 +77,24 @@ function fyLabel(dateStr, startMonth) {
   return `${sy}-${String((sy + 1) % 100).padStart(2, "0")}`;
 }
 function normalizeLeaveType(t) {
-  const v = String(t || "").toLowerCase();
-  if (v === "sick") return "medical";
-  if (v === "earned" || v === "half_day") return "casual";
+  const v = String(t || "").toLowerCase().trim();
+  if (["paid", "medical", "casual", "sick", "earned", "half_day"].includes(v)) return "paid";
   if (v === "unpaid" || v === "lwp") return "unpaid";
   if (v === "holiday") return "holiday";
-  if (v === "medical" || v === "casual") return v;
   return "unpaid";
+}
+function isItDepartment(dept) {
+  const v = String(dept || "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!v) return false;
+  return v === "it" || v === "it_team" || v === "it team" || v === "it department"
+    || v.startsWith("it ") || v.startsWith("it_") || v.includes("information technology");
+}
+function parseOffDays(value, fallback) {
+  const days = String(value ?? fallback).split(",")
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+  const fb = String(fallback).split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n));
+  return days.length ? [...new Set(days)] : [...new Set(fb)];
 }
 
 // ---------------------------------------------------------------------------
@@ -92,16 +110,106 @@ async function getSettings() {
     monthly_lock_enabled: true,
   };
 }
-function offDays(settings) {
-  return String(settings.weekly_off || "0,6").split(",").map((x) => Number(x.trim())).filter((n) => Number.isFinite(n));
+async function getPolicy() {
+  try {
+    const rows = await query("select * from leave_policy where id = 'default' limit 1");
+    const r = rows[0] || {};
+    return {
+      paid_leave_per_month: r.paid_leave_per_month != null ? Number(r.paid_leave_per_month) : DEFAULT_POLICY.paid_leave_per_month,
+      it_paid_leave_per_month: r.it_paid_leave_per_month != null ? Number(r.it_paid_leave_per_month) : DEFAULT_POLICY.it_paid_leave_per_month,
+      standard_weekly_off: r.standard_weekly_off != null ? String(r.standard_weekly_off) : DEFAULT_POLICY.standard_weekly_off,
+      it_weekly_off: r.it_weekly_off != null ? String(r.it_weekly_off) : DEFAULT_POLICY.it_weekly_off,
+    };
+  } catch (e) {
+    if (e?.code !== "ER_NO_SUCH_TABLE") console.error("[leave policy]", e.message);
+    return { ...DEFAULT_POLICY };
+  }
+}
+function offDaysForEmployee(emp, policy) {
+  const it = isItDepartment(emp?.department);
+  return parseOffDays(it ? policy.it_weekly_off : policy.standard_weekly_off, it ? "0,6" : "0");
 }
 async function holidaysIn(from, to) {
   return query("select holiday_date, name from holidays where holiday_date between ? and ?", [from, to]);
 }
-async function isOffDate(dateStr, settings, holidaySet) {
-  if (offDays(settings).includes(dayOfWeek(dateStr))) return true;
+function isOffDate(dateStr, offs, holidaySet) {
+  if (offs.includes(dayOfWeek(dateStr))) return true;
   if (holidaySet?.has(dateStr)) return true;
   return false;
+}
+async function resolveEntitlement(emp, month, policy) {
+  const def = isItDepartment(emp?.department)
+    ? Number(policy.it_paid_leave_per_month) || 0
+    : Number(policy.paid_leave_per_month) || 0;
+  try {
+    const rows = await query(
+      "select paid_days, note from leave_entitlements where employee_id = ? and period_month = ? limit 1",
+      [emp.id, month]
+    );
+    if (rows.length) {
+      return { entitled: Math.max(0, Number(rows[0].paid_days) || 0), is_override: true, note: rows[0].note || null, default_days: def };
+    }
+  } catch (e) {
+    if (e?.code !== "ER_NO_SUCH_TABLE") console.error("[leave entitlement]", e.message);
+  }
+  return { entitled: def, is_override: false, note: null, default_days: def };
+}
+async function leaveMonthAllocation(from, to, emp, policy) {
+  const offs = offDaysForEmployee(emp, policy);
+  const holidays = await holidaysIn(from, to);
+  const hset = new Set(holidays.map((h) => h.holiday_date));
+  const map = new Map();
+  for (const d of eachDate(from, to)) {
+    if (isOffDate(d, offs, hset)) continue;
+    const m = monthOf(d);
+    map.set(m, (map.get(m) || 0) + 1);
+  }
+  return [...map.entries()].map(([month, days]) => ({ month, days }));
+}
+async function paidLeaveDatesInMonth(employeeId, emp, month, policy, status, excludeLeaveId) {
+  const from = `${month}-01`;
+  const to = `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
+  const rows = await query(
+    "select id, leave_type, from_date, to_date from employee_leaves where employee_id = ? and status = ? and from_date <= ? and to_date >= ?",
+    [employeeId, status, to, from]
+  );
+  const offs = offDaysForEmployee(emp, policy);
+  const hset = new Set((await holidaysIn(from, to)).map((h) => h.holiday_date));
+  const dates = new Set();
+  for (const r of rows) {
+    if (excludeLeaveId && r.id === excludeLeaveId) continue;
+    const type = normalizeLeaveType(r.leave_type);
+    if (type !== "paid") continue; // paid quota only; holiday / LWP do not consume it
+    const lvFrom = String(r.from_date).slice(0, 10);
+    const lvTo = String(r.to_date).slice(0, 10);
+    for (const d of eachDate(lvFrom < from ? from : lvFrom, lvTo > to ? to : lvTo)) {
+      if (monthOf(d) !== month) continue;
+      if (isOffDate(d, offs, hset)) continue;
+      dates.add(d);
+    }
+  }
+  return dates.size;
+}
+async function syncBalanceRow(employeeId, month, entitled, used) {
+  try {
+    await query(
+      "insert into leave_balances (id, employee_id, leave_type, leave_year, entitled, used) values (?,?,?,?,?,?) on duplicate key update entitled=values(entitled), used=values(used)",
+      [randomUUID(), employeeId, "paid", month, entitled, used]
+    );
+  } catch (e) { console.error("[leave balance sync]", e.message); }
+}
+async function getMonthlyBalance(emp, month, policy, opts = {}) {
+  const ent = await resolveEntitlement(emp, month, policy);
+  const used = await paidLeaveDatesInMonth(emp.id, emp, month, policy, "approved", opts.excludeLeaveId);
+  const reserved = await paidLeaveDatesInMonth(emp.id, emp, month, policy, "pending", opts.excludeLeaveId);
+  const remaining = Math.max(0, ent.entitled - used);
+  const available = Math.max(0, ent.entitled - used - reserved);
+  if (!opts.skipSync) await syncBalanceRow(emp.id, month, ent.entitled, used);
+  return {
+    leave_type: "paid", leave_year: month, period_month: month,
+    entitled: ent.entitled, used, remaining, reserved, available,
+    is_override: ent.is_override, default_days: ent.default_days, note: ent.note,
+  };
 }
 async function ownEmployee(user) {
   if (!user) return null;
@@ -178,7 +286,12 @@ async function notifyHr(title, message) {
     );
   } catch (e) { console.error("[notify]", e.message); }
 }
-const leaveTypeLabel = (type) => String(type || "leave").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const leaveTypeLabel = (type) => {
+  const t = normalizeLeaveType(type);
+  if (t === "paid") return "Paid Leave";
+  if (t === "holiday") return "Holiday";
+  return "Unpaid Leave (LWP)";
+};
 const prettyDate = (value) => {
   const raw = String(value || "").slice(0, 10);
   const [y, m, d] = raw.split("-").map(Number);
@@ -188,7 +301,7 @@ const prettyDate = (value) => {
   });
 };
 const prettyRange = (from, to) => prettyDate(from) === prettyDate(to) ? prettyDate(from) : `${prettyDate(from)} to ${prettyDate(to)}`;
-const leaveSummary = (emp, type, from, to) => `${emp?.full_name || "Employee"}'s ${leaveTypeLabel(type)} leave (${prettyRange(from, to)})`;
+const leaveSummary = (emp, type, from, to) => `${emp?.full_name || "Employee"}'s ${leaveTypeLabel(type)} (${prettyRange(from, to)})`;
 
 // A punched-in day without a check-out is an exception. For the current day it
 // only becomes an exception after office hours, so employees are not flagged
@@ -223,19 +336,21 @@ async function notifyHrDaily(title, message) {
     return true;
   } catch (e) { console.error("[notify daily]", e.message); return false; }
 }
-async function sendAttendanceAlerts(day, settings, employees, attRows, leaveSet) {
+async function sendAttendanceAlerts(day, settings, employees, attRows, leaveSet, policy) {
   if (day !== todayStr()) return;
-  if (offDays(settings).includes(dayOfWeek(day))) return;
+  const holidays = await holidaysIn(day, day);
+  if (holidays.length) return;
   const now = minutesOf(nowIst().time);
   const end = minutesOf(settings.office_end) ?? 1140;
   if (now == null || now < end) return;
-  const holidays = await holidaysIn(day, day);
-  if (holidays.length) return;
+  const dow = dayOfWeek(day);
+  const workingEmployees = employees.filter((e) => !offDaysForEmployee(e, policy).includes(dow));
+  if (!workingEmployees.length) return;
   const byEmp = new Map(attRows.map((a) => [a.employee_id, a]));
-  const notMarked = employees
+  const notMarked = workingEmployees
     .filter((e) => !byEmp.has(e.id) && !leaveSet.has(e.id))
     .map((e) => e.full_name);
-  const missingOut = employees
+  const missingOut = workingEmployees
     .filter((e) => attendanceException(byEmp.get(e.id), settings, day) === "missed_checkout")
     .map((e) => e.full_name);
   if (notMarked.length) {
@@ -251,7 +366,7 @@ async function sendAttendanceAlerts(day, settings, employees, attRows, leaveSet)
     );
   }
 }
-function computeTimes(row, settings) {
+function computeTimes(row, settings, flexible = false) {
   const start = minutesOf(settings.office_start) ?? 600;
   let end = minutesOf(settings.office_end) ?? 1140;
   let inMin = minutesOf(row.check_in);
@@ -263,67 +378,31 @@ function computeTimes(row, settings) {
   if (inMin != null && outMin != null) {
     worked = Math.max(0, outMin - inMin - (Number(row.break_minutes) || 0));
   }
+  // IT team has flexible timing: worked hours are still recorded, but there is
+  // no fixed 10:00-19:00 shift so late / early minutes are always zero.
+  if (flexible) return { worked_minutes: worked, late_minutes: 0, early_minutes: 0 };
   const late = inMin == null ? 0 : Math.max(0, inMin - (start + grace));
   const early = outMin == null ? 0 : Math.max(0, end - outMin);
   return { worked_minutes: worked, late_minutes: late, early_minutes: early };
 }
-async function getOrInitBalances(employeeId, year, settings) {
-  for (const type of BALANCE_TYPES) {
-    const entitled = type === "medical" ? Number(settings.medical_leave_days) : Number(settings.casual_leave_days);
-    await query(
-      "insert into leave_balances (id, employee_id, leave_type, leave_year, entitled, used) values (?,?,?,?,?,0) on duplicate key update entitled = values(entitled)",
-      [randomUUID(), employeeId, type, year, entitled]
-    );
-  }
-  return query("select * from leave_balances where employee_id = ? and leave_year = ? order by leave_type", [employeeId, year]);
-}
-async function reservedLeaveDays(employeeId, type, year, settings, excludeId) {
-  const rows = await query(
-    "select id, from_date, days from employee_leaves where employee_id=? and leave_type=? and status='pending'",
-    [employeeId, type]
-  );
-  return rows
-    .filter((r) => !excludeId || r.id !== excludeId)
-    .filter((r) => fyLabel(r.from_date, settings.financial_year_start_month) === year)
-    .reduce((sum, r) => sum + (Number(r.days) || 0), 0);
-}
-async function applyLeaveDays(employeeId, type, year, days, leaveId, note, createdBy) {
-  const res = await query(
-    "update leave_balances set used = used + ? where employee_id=? and leave_type=? and leave_year=? and (entitled - used) >= ?",
-    [days, employeeId, type, year, days]
-  );
-  if (!res.affectedRows) return false;
-  await query(
-    "insert into leave_ledger (id, employee_id, leave_type, leave_year, days, entry_type, leave_id, note, created_by) values (?,?,?,?,?,?,?,?,?)",
-    [randomUUID(), employeeId, type, year, days, "used", leaveId, note, createdBy]
-  );
-  return true;
-}
-async function refundLeaveDays(employeeId, type, year, days, leaveId, note, createdBy) {
-  await query(
-    "update leave_balances set used = greatest(0, used - ?) where employee_id=? and leave_type=? and leave_year=?",
-    [days, employeeId, type, year]
-  );
-  await query(
-    "insert into leave_ledger (id, employee_id, leave_type, leave_year, days, entry_type, leave_id, note, created_by) values (?,?,?,?,?,?,?,?,?)",
-    [randomUUID(), employeeId, type, year, days, "refund", leaveId, note, createdBy]
-  );
-}
-async function workingDaysBetween(from, to, settings) {
+async function workingDaysBetween(from, to, settings, emp) {
   if (!from || !to || to < from) return 0;
   const holidays = await holidaysIn(from, to);
   const hset = new Set(holidays.map((h) => h.holiday_date));
-  let n = 0;
-  for (const d of eachDate(from, to)) if (!(await isOffDate(d, settings, hset))) n++;
-  return n;
+  const policy = await getPolicy();
+  const offs = offDaysForEmployee(emp, policy);
+  const alloc = await leaveMonthAllocation(from, to, emp, policy);
+  return alloc.reduce((sum, a) => sum + a.days, 0);
 }
 
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 router.get("/settings", async (req, res) => {
-  try { res.json({ data: await getSettings() }); }
-  catch (e) { console.error("[attendance settings]", e); res.status(500).json({ error: "Could not load settings" }); }
+  try {
+    const settings = await getSettings();
+    res.json({ data: { ...settings, policy: await getPolicy() } });
+  } catch (e) { console.error("[attendance settings]", e); res.status(500).json({ error: "Could not load settings" }); }
 });
 
 router.patch("/settings", async (req, res) => {
@@ -361,7 +440,7 @@ router.patch("/settings", async (req, res) => {
     );
     const after = await getSettings();
     await audit(req.user, "attendance_settings", "update", "default", before, after);
-    res.json({ data: after });
+    res.json({ data: { ...after, policy: await getPolicy() } });
   } catch (e) { console.error("[attendance settings]", e); res.status(500).json({ error: "Could not save settings" }); }
 });
 
@@ -375,6 +454,8 @@ router.get("/today", async (req, res) => {
     const today = todayStr();
     const rows = emp ? await query("select * from employee_attendance where employee_id = ? and attendance_date = ? limit 1", [emp.id, today]) : [];
     const holidays = await holidaysIn(today, today);
+    const policy = await getPolicy();
+    const offs = offDaysForEmployee(emp, policy);
     res.json({
       data: {
         settings,
@@ -383,7 +464,9 @@ router.get("/today", async (req, res) => {
         attendance: rows[0] || null,
         is_holiday: holidays.length > 0,
         holiday: holidays[0] || null,
-        is_weekly_off: offDays(settings).includes(dayOfWeek(today)),
+        is_weekly_off: offs.includes(dayOfWeek(today)),
+        is_flexible_time: isItDepartment(emp?.department),
+        policy,
       },
     });
   } catch (e) { console.error("[attendance today]", e); res.status(500).json({ error: "Could not load today's attendance" }); }
@@ -397,11 +480,13 @@ router.post("/punch-in", async (req, res) => {
     const now = nowIst();
     await assertOpen(monthOf(now.date));
     const holidays = await holidaysIn(now.date, now.date);
-    if (offDays(settings).includes(dayOfWeek(now.date)) || holidays.length) {
-      return res.status(400).json({ error: "Today is a weekly off or holiday. Contact HR if you are working." });
+    const policy = await getPolicy();
+    if (offDaysForEmployee(emp, policy).includes(dayOfWeek(now.date)) || holidays.length) {
+      return res.status(400).json({ error: "Today is your weekly off or a holiday. Contact HR if you are working." });
     }
+    const flexible = isItDepartment(emp.department);
     const existing = await query("select * from employee_attendance where employee_id = ? and attendance_date = ? limit 1", [emp.id, now.date]);
-    const t = computeTimes({ check_in: now.time, check_out: null }, settings);
+    const t = computeTimes({ check_in: now.time, check_out: null }, settings, flexible);
     if (existing.length) {
       const row = existing[0];
       if (row.locked) return res.status(423).json({ error: "This month's attendance is closed. Ask HR to reopen it." });
@@ -478,7 +563,7 @@ router.post("/punch-out", async (req, res) => {
       const diff = started ? Math.max(0, Math.round((Date.now() - started.getTime()) / 60000)) : 0;
       breakMinutes += diff;
     }
-    const calc = computeTimes({ check_in: row.check_in, check_out: now.time, break_minutes: breakMinutes }, settings);
+    const calc = computeTimes({ check_in: row.check_in, check_out: now.time, break_minutes: breakMinutes }, settings, isItDepartment(emp.department));
     await query(
       "update employee_attendance set check_out=?, punch_out_at=?, break_started_at=null, break_minutes=?, worked_minutes=?, late_minutes=?, early_minutes=? where id=?",
       [now.time, now.datetime, breakMinutes, calc.worked_minutes, calc.late_minutes, calc.early_minutes, row.id]
@@ -641,8 +726,11 @@ router.get("/live", async (req, res) => {
     const leaveSet = new Set(leaves.map((l) => l.employee_id));
     const map = new Map(att.map((a) => [a.employee_id, a]));
     const holidays = await holidaysIn(date, date);
+    const policy = await getPolicy();
+    const dow = dayOfWeek(date);
     const rows = employees.map((e) => {
       const a = map.get(e.id);
+      const isOff = offDaysForEmployee(e, policy).includes(dow);
       let state = "absent";
       if (a) {
         if (a.status === "leave") state = "leave";
@@ -652,17 +740,18 @@ router.get("/live", async (req, res) => {
         else if (a.punch_out_at || a.check_out) state = "out";
         else if (a.status === "present") state = "present";
       } else if (leaveSet.has(e.id)) state = "leave";
-      return { ...e, attendance: a || null, state, exception: attendanceException(a, settings, date) };
+      else if (isOff) state = "off";
+      return { ...e, attendance: a || null, state, is_weekly_off: isOff, exception: attendanceException(a, settings, date) };
     });
     if (isHr(req.user)) {
       // Automatic HR alerts for absent/unmarked staff and missed check-outs.
-      await sendAttendanceAlerts(date, settings, employees, att, leaveSet);
+      await sendAttendanceAlerts(date, settings, employees, att, leaveSet, policy);
     }
     res.json({
       data: {
         date, settings, rows,
         holiday: holidays[0] || null,
-        is_weekly_off: offDays(settings).includes(dayOfWeek(date)),
+        is_weekly_off: parseOffDays(policy.standard_weekly_off, "0").includes(dow),
         summary: {
           total: rows.length,
           in: rows.filter((r) => r.state === "in").length,
@@ -670,6 +759,7 @@ router.get("/live", async (req, res) => {
           out: rows.filter((r) => r.state === "out" || r.state === "present").length,
           leave: rows.filter((r) => r.state === "leave").length,
           absent: rows.filter((r) => r.state === "absent").length,
+          off: rows.filter((r) => r.state === "off").length,
           missing_checkout: rows.filter((r) => r.exception === "missed_checkout").length,
         },
       },
@@ -688,6 +778,7 @@ router.get("/dashboard-summary", async (req, res) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return res.status(400).json({ error: "Invalid date" });
     if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: "Invalid month" });
     const settings = await getSettings();
+    const policy = await getPolicy();
 
     const employees = await query("select id, full_name, department from employees where status='active' order by full_name");
     const activeIds = new Set(employees.map((e) => e.id));
@@ -708,15 +799,19 @@ router.get("/dashboard-summary", async (req, res) => {
     );
     const leaveSet = new Set(leaves.map((l) => l.employee_id));
     const holidays = await holidaysIn(day, day);
-    const isOff = offDays(settings).includes(dayOfWeek(day)) || holidays.length > 0;
+    const dow = dayOfWeek(day);
+    const isOff = parseOffDays(policy.standard_weekly_off, "0").includes(dow) || holidays.length > 0;
     const activeAtt = att.filter((a) => activeIds.has(a.employee_id));
+    const activeMap = new Map(employees.map((e) => [e.id, e]));
     const presentSet = new Set(activeAtt.filter((a) => a.status === "present").map((a) => a.employee_id));
     const leaveToday = new Set(activeAtt.filter((a) => a.status === "leave").map((a) => a.employee_id));
     for (const id of leaveSet) if (activeIds.has(id)) leaveToday.add(id);
     const markedIds = new Set(activeAtt.map((a) => a.employee_id));
-    const notMarked = isOff ? 0 : employees.filter((e) => !markedIds.has(e.id) && !leaveSet.has(e.id)).length;
-    const late = activeAtt.filter((a) => Number(a.late_minutes) > 0).length;
-    const early = activeAtt.filter((a) => Number(a.early_minutes) > 0).length;
+    const notMarked = holidays.length ? 0 : employees.filter((e) =>
+      !offDaysForEmployee(e, policy).includes(dow) && !markedIds.has(e.id) && !leaveSet.has(e.id)
+    ).length;
+    const late = activeAtt.filter((a) => !isItDepartment(activeMap.get(a.employee_id)?.department) && Number(a.late_minutes) > 0).length;
+    const early = activeAtt.filter((a) => !isItDepartment(activeMap.get(a.employee_id)?.department) && Number(a.early_minutes) > 0).length;
     const missingCheckout = activeAtt.filter((a) => attendanceException(a, settings, day) === "missed_checkout").length;
 
     const pendingLeaves = (await query("select count(*) c from employee_leaves where status='pending'"))[0].c;
@@ -763,7 +858,7 @@ router.get("/dashboard-summary", async (req, res) => {
         : 0,
     })).sort((a, b) => a.department.localeCompare(b.department));
 
-    await sendAttendanceAlerts(day, settings, employees, att, leaveSet);
+    await sendAttendanceAlerts(day, settings, employees, att, leaveSet, policy);
 
     res.json({
       data: {
@@ -902,7 +997,7 @@ router.post("/corrections/:id/review", async (req, res) => {
     const checkOut = c.requested_check_out || before?.check_out || null;
     const punchInAt = checkIn ? `${c.attendance_date} ${checkIn}` : null;
     const punchOutAt = checkOut ? `${c.attendance_date} ${checkOut}` : null;
-    const calc = computeTimes({ check_in: checkIn, check_out: checkOut, break_minutes: before?.break_minutes || 0 }, settings);
+    const calc = computeTimes({ check_in: checkIn, check_out: checkOut, break_minutes: before?.break_minutes || 0 }, settings, isItDepartment(emp?.department));
     if (before) {
       if (before.locked) return res.status(423).json({ error: "This record is locked. Reopen the month first." });
       await query(
@@ -933,9 +1028,9 @@ router.post("/corrections/:id/review", async (req, res) => {
 // ---------------------------------------------------------------------------
 router.get("/leave-balances", async (req, res) => {
   try {
-    const settings = await getSettings();
-    const year = String(req.query.year || fyLabel(todayStr(), settings.financial_year_start_month));
-    if (!/^\d{4}-\d{2}$/.test(year)) return res.status(400).json({ error: "Invalid financial year" });
+    const policy = await getPolicy();
+    const raw = String(req.query.month || req.query.year || "");
+    const month = /^\d{4}-\d{2}$/.test(raw) ? raw : monthOf(todayStr());
     let empId = req.query.employee_id ? String(req.query.employee_id) : null;
     if (!isHr(req.user)) {
       const own = await ownEmployee(req.user);
@@ -946,8 +1041,85 @@ router.get("/leave-balances", async (req, res) => {
     if (!empId) return res.status(400).json({ error: "employee_id is required" });
     const emp = await employeeById(empId);
     if (!emp) return res.status(404).json({ error: "Employee not found" });
-    res.json({ data: await getOrInitBalances(empId, year, settings), year });
+    const bal = await getMonthlyBalance(emp, month, policy);
+    res.json({ data: [bal], month, year: month });
   } catch (e) { console.error("[leave balances]", e); res.status(500).json({ error: "Could not load leave balances" }); }
+});
+
+// ---------------------------------------------------------------------------
+// Monthly Paid Leave entitlements (HR / Owner). Month-wise, no carry-forward.
+// Default: IT Department = 0, everyone else = 1 per month. An override row in
+// leave_entitlements replaces the department default for that employee+month.
+// ---------------------------------------------------------------------------
+router.get("/leave-entitlements", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can view paid leave entitlements" });
+    const policy = await getPolicy();
+    const month = String(req.query.month || monthOf(todayStr()));
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: "Invalid month" });
+    let employees = await query(
+      "select id, full_name, department, designation, photo_url, status from employees where status='active' order by full_name"
+    );
+    if (req.query.employee_id) employees = employees.filter((e) => e.id === String(req.query.employee_id));
+    const data = [];
+    for (const e of employees) {
+      const bal = await getMonthlyBalance(e, month, policy);
+      data.push({
+        employee_id: e.id, full_name: e.full_name, department: e.department,
+        designation: e.designation, photo_url: e.photo_url,
+        month, is_it: isItDepartment(e.department), ...bal,
+      });
+    }
+    res.json({ data, month, policy });
+  } catch (e) { console.error("[leave entitlements]", e); res.status(500).json({ error: "Could not load paid leave entitlements" }); }
+});
+
+router.put("/leave-entitlements", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can change paid leave entitlements" });
+    const b = req.body || {};
+    const employeeId = String(b.employee_id || "");
+    const month = String(b.month || monthOf(todayStr()));
+    if (!employeeId) return res.status(400).json({ error: "employee_id is required" });
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: "Invalid month" });
+    const emp = await employeeById(employeeId);
+    if (!emp) return res.status(404).json({ error: "Employee not found" });
+    const policy = await getPolicy();
+    const reset = b.reset === true || b.paid_days === null || b.paid_days === "" || b.paid_days === undefined;
+    try {
+      if (reset) {
+        await query("delete from leave_entitlements where employee_id = ? and period_month = ?", [emp.id, month]);
+      } else {
+        const days = Number(b.paid_days);
+        if (!Number.isFinite(days) || days < 0 || days > 31) {
+          return res.status(400).json({ error: "Paid leave days must be between 0 and 31" });
+        }
+        const rounded = Math.round(days * 100) / 100;
+        const note = b.note != null && String(b.note).trim() ? String(b.note).trim().slice(0, 255) : null;
+        await query(
+          "insert into leave_entitlements (id, employee_id, period_month, paid_days, note, updated_by) values (?,?,?,?,?,?) on duplicate key update paid_days=values(paid_days), note=values(note), updated_by=values(updated_by)",
+          [randomUUID(), emp.id, month, rounded, note, req.user.id]
+        );
+      }
+    } catch (e) {
+      if (e?.code === "ER_NO_SUCH_TABLE") {
+        return res.status(500).json({ error: "Paid leave tables are missing. Run mysql/monthly-paid-leave.sql on the database." });
+      }
+      throw e;
+    }
+    const bal = await getMonthlyBalance(emp, month, policy);
+    await audit(req.user, "leave_entitlements", "update", `${emp.id}:${month}`, null, {
+      employee_id: emp.id, employee_name: emp.full_name, month,
+      paid_days: reset ? null : bal.entitled, reset, default_days: bal.default_days,
+    }, b.note || null);
+    res.json({
+      data: {
+        employee_id: emp.id, full_name: emp.full_name, department: emp.department,
+        designation: emp.designation, photo_url: emp.photo_url,
+        month, is_it: isItDepartment(emp.department), ...bal,
+      },
+    });
+  } catch (e) { console.error("[leave entitlement save]", e); res.status(500).json({ error: "Could not save paid leave entitlement" }); }
 });
 
 router.post("/leaves", async (req, res) => {
@@ -968,11 +1140,13 @@ router.post("/leaves", async (req, res) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return res.status(400).json({ error: "Valid from and to dates are required" });
     if (to < from) return res.status(400).json({ error: "End date cannot be before start date" });
     const type = normalizeLeaveType(b.leave_type);
-    if (!["medical", "casual", "unpaid", "holiday"].includes(type)) return res.status(400).json({ error: "Invalid leave type" });
-    const days = await workingDaysBetween(from, to, settings);
+    if (!LEAVE_TYPES.includes(type)) return res.status(400).json({ error: "Invalid leave type" });
+    const policy = await getPolicy();
+    const alloc = await leaveMonthAllocation(from, to, emp, policy);
+    const days = alloc.reduce((sum, a) => sum + a.days, 0);
     if (days <= 0) return res.status(400).json({ error: "The selected dates are only weekly offs/holidays." });
     await assertMonthsOpen(from, to);
-    const year = fyLabel(from, settings.financial_year_start_month);
+    const year = monthOf(from);
     const hrDirect = isHr(req.user) && b.status === "approved";
     const overlap = await query(
       "select id from employee_leaves where employee_id=? and status in ('pending','approved') and from_date <= ? and to_date >= ? limit 1",
@@ -980,12 +1154,13 @@ router.post("/leaves", async (req, res) => {
     );
     if (overlap.length) return res.status(409).json({ error: "A leave request already exists for these dates." });
     const leader = emp.team_leader_id ? await employeeById(emp.team_leader_id) : null;
-    if (BALANCE_TYPES.includes(type)) {
-      const balances = await getOrInitBalances(emp.id, year, settings);
-      const bal = balances.find((x) => x.leave_type === type);
-      const reserved = await reservedLeaveDays(emp.id, type, year, settings);
-      const left = Number(bal?.entitled || 0) - Number(bal?.used || 0) - reserved;
-      if (days > left) return res.status(400).json({ error: `Only ${left} ${type} leave day(s) left for ${year}.` });
+    if (type === "paid") {
+      for (const a of alloc) {
+        const bal = await getMonthlyBalance(emp, a.month, policy);
+        if (a.days > bal.available + 1e-9) {
+          return res.status(400).json({ error: `Only ${bal.available} Paid Leave day(s) available for ${a.month}.` });
+        }
+      }
     }
     const id = randomUUID();
     const status = hrDirect ? "approved" : "pending";
@@ -995,24 +1170,20 @@ router.post("/leaves", async (req, res) => {
       [id, emp.id, type, from, to, b.reason || null, status, days, year, emp.team_leader_id || null,
        leaderStatus, hrDirect ? req.user.id : null, hrDirect ? req.user.id : null, hrDirect ? nowIst().datetime : null]
     );
-    if (hrDirect && BALANCE_TYPES.includes(type)) {
-      const applied = await applyLeaveDays(emp.id, type, year, days, id, `Leave ${from} to ${to}`, req.user.id);
-      if (!applied) {
-        await query("delete from employee_leaves where id = ?", [id]);
-        return res.status(400).json({ error: `Not enough ${type} leave balance for ${year}.` });
-      }
-    }
     if (hrDirect) {
       await notifyProfile(emp.user_id, "Leave approved", `${leaveSummary(emp, type, from, to)} was approved by HR.`);
     } else if (leader) {
-      await notifyProfile(leader.user_id, "New leave request", `${emp.full_name} applied for ${leaveTypeLabel(type)} leave (${prettyRange(from, to)}).`);
+      await notifyProfile(leader.user_id, "New leave request", `${emp.full_name} applied for ${leaveTypeLabel(type)} (${prettyRange(from, to)}).`);
     } else {
-      await notifyHr("New leave request", `${emp.full_name} applied for ${leaveTypeLabel(type)} leave (${prettyRange(from, to)}).`);
+      await notifyHr("New leave request", `${emp.full_name} applied for ${leaveTypeLabel(type)} (${prettyRange(from, to)}).`);
     }
     await audit(req.user, "employee_leaves", "create", id, null, { employee_id: emp.id, type, from, to, days, year, status }, b.reason);
     const rows = await query("select * from employee_leaves where id = ?", [id]);
+    if (type === "paid") {
+      for (const a of alloc) await getMonthlyBalance(emp, a.month, policy);
+    }
     res.status(201).json({ data: rows[0] });
-  } catch (e) { console.error("[leave create]", e); res.status(500).json({ error: "Could not submit leave request" }); }
+  } catch (e) { console.error("[leave create]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not submit leave request" }); }
 });
 
 router.get("/leaves", async (req, res) => {
@@ -1086,27 +1257,33 @@ router.post("/leaves/:id/review", async (req, res) => {
       );
     }
 
-    const year = lv.leave_year || fyLabel(lv.from_date, settings.financial_year_start_month);
-    const days = Number(lv.days) || await workingDaysBetween(lv.from_date, lv.to_date, settings);
+    const policy = await getPolicy();
+    const alloc = emp
+      ? await leaveMonthAllocation(String(lv.from_date).slice(0, 10), String(lv.to_date).slice(0, 10), emp, policy)
+      : [];
+    const days = alloc.reduce((sum, a) => sum + a.days, 0);
+    const year = monthOf(lv.from_date);
     const type = normalizeLeaveType(lv.leave_type);
-    let deducted = false;
-    if (BALANCE_TYPES.includes(type)) {
-      await getOrInitBalances(lv.employee_id, year, settings);
-      deducted = await applyLeaveDays(lv.employee_id, type, year, days, lv.id, `Leave ${lv.from_date} to ${lv.to_date}`, req.user.id);
-      if (!deducted) {
-        return res.status(400).json({ error: `Not enough ${type} leave balance for ${year}.` });
+    if (type === "paid" && emp) {
+      for (const a of alloc) {
+        const bal = await getMonthlyBalance(emp, a.month, policy, { excludeLeaveId: lv.id });
+        if (a.days > bal.available + 1e-9) {
+          return res.status(400).json({ error: `Not enough Paid Leave balance for ${a.month}.` });
+        }
       }
     }
     const upd = await query(
-      "update employee_leaves set status='approved', days=?, leave_year=?, hr_reviewed_by=?, reviewed_at=? where id=? and status='pending'",
-      [days, year, req.user.id, nowIst().datetime, lv.id]
+      "update employee_leaves set leave_type=?, status='approved', days=?, leave_year=?, hr_reviewed_by=?, reviewed_at=? where id=? and status='pending'",
+      [type, days, year, req.user.id, nowIst().datetime, lv.id]
     );
     if (!upd.affectedRows) {
-      if (deducted) await refundLeaveDays(lv.employee_id, type, year, days, lv.id, "Approval race rollback", req.user.id);
       return res.status(409).json({ error: "This leave request is already closed." });
     }
     await notifyProfile(emp?.user_id, "Leave approved", `${leaveSummary(emp, lvType, lv.from_date, lv.to_date)} was approved by HR.`);
     await audit(req.user, "employee_leaves", "approve", lv.id, lv, { status: "approved", days, year }, req.body?.note);
+    if (type === "paid" && emp) {
+      for (const a of alloc) await getMonthlyBalance(emp, a.month, policy);
+    }
     res.json({ ok: true, status: "approved" });
   } catch (e) { console.error("[leave review]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not review leave request" }); }
 });
@@ -1131,13 +1308,16 @@ router.patch("/leaves/:id", async (req, res) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return res.status(400).json({ error: "Valid from and to dates are required" });
     if (to < from) return res.status(400).json({ error: "End date cannot be before start date" });
     const type = normalizeLeaveType(b.leave_type ?? lv.leave_type);
-    if (!["medical", "casual", "unpaid", "holiday"].includes(type)) return res.status(400).json({ error: "Invalid leave type" });
+    if (!LEAVE_TYPES.includes(type)) return res.status(400).json({ error: "Invalid leave type" });
     const status = String(b.status ?? lv.status);
     if (!["pending", "approved", "rejected"].includes(status)) return res.status(400).json({ error: "Invalid status" });
-    const days = await workingDaysBetween(from, to, settings);
+    const emp = await employeeById(lv.employee_id);
+    const policy = await getPolicy();
+    const alloc = emp ? await leaveMonthAllocation(from, to, emp, policy) : [];
+    const days = alloc.reduce((sum, a) => sum + a.days, 0);
     if (days <= 0) return res.status(400).json({ error: "The selected dates are only weekly offs/holidays." });
     await assertMonthsOpen(from, to);
-    const year = fyLabel(from, settings.financial_year_start_month);
+    const year = monthOf(from);
 
     if (["pending", "approved"].includes(status)) {
       const overlap = await query(
@@ -1147,24 +1327,12 @@ router.patch("/leaves/:id", async (req, res) => {
       if (overlap.length) return res.status(409).json({ error: "Another leave request already covers these dates." });
     }
 
-    const oldType = normalizeLeaveType(lv.leave_type);
-    const oldDays = Number(lv.days) || 0;
-    const oldYear = lv.leave_year || fyLabel(lv.from_date, settings.financial_year_start_month);
-    const oldApplied = lv.status === "approved" && BALANCE_TYPES.includes(oldType) && oldDays > 0;
-    const newApplied = status === "approved" && BALANCE_TYPES.includes(type);
-
-    // Refund the old approved days first, then apply the new ones. This keeps
-    // the balance correct for any type/date/status change, including shrinking
-    // or growing the leave.
-    if (oldApplied) {
-      await refundLeaveDays(lv.employee_id, oldType, oldYear, oldDays, lv.id, "Leave edited by HR", req.user.id);
-    }
-    if (newApplied) {
-      await getOrInitBalances(lv.employee_id, year, settings);
-      const applied = await applyLeaveDays(lv.employee_id, type, year, days, lv.id, `Leave ${from} to ${to}`, req.user.id);
-      if (!applied) {
-        if (oldApplied) await applyLeaveDays(lv.employee_id, oldType, oldYear, oldDays, lv.id, "Leave edit rollback", req.user.id);
-        return res.status(400).json({ error: `Not enough ${type} leave balance for ${year}.` });
+    if (status === "approved" && type === "paid" && emp) {
+      for (const a of alloc) {
+        const bal = await getMonthlyBalance(emp, a.month, policy, { excludeLeaveId: lv.id });
+        if (a.days > bal.available + 1e-9) {
+          return res.status(400).json({ error: `Not enough Paid Leave balance for ${a.month}.` });
+        }
       }
     }
 
@@ -1179,9 +1347,11 @@ router.patch("/leaves/:id", async (req, res) => {
         lv.id,
       ]
     );
-    const emp = await employeeById(lv.employee_id);
     await notifyProfile(emp?.user_id, "Leave updated", `${leaveSummary(emp, type, from, to)} was updated by HR.`);
     await audit(req.user, "employee_leaves", "update", lv.id, lv, { leave_type: type, from_date: from, to_date: to, status, days, year }, b.reason);
+    if (type === "paid" && emp) {
+      for (const a of alloc) await getMonthlyBalance(emp, a.month, policy);
+    }
     const updated = await query("select * from employee_leaves where id = ?", [lv.id]);
     res.json({ ok: true, data: updated[0] });
   } catch (e) { console.error("[leave update]", e); res.status(e.status || 500).json({ error: e.status ? e.message : "Could not update leave record" }); }
@@ -1193,15 +1363,14 @@ router.delete("/leaves/:id", async (req, res) => {
     const rows = await query("select * from employee_leaves where id = ? limit 1", [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: "Leave record not found" });
     const lv = rows[0];
-    const settings = await getSettings();
     const type = normalizeLeaveType(lv.leave_type);
-    const days = Number(lv.days) || 0;
-    const year = lv.leave_year || fyLabel(lv.from_date, settings.financial_year_start_month);
-    if (lv.status === "approved" && BALANCE_TYPES.includes(type) && days > 0) {
-      await refundLeaveDays(lv.employee_id, type, year, days, lv.id, "Leave deleted by HR", req.user.id);
-    }
     await query("delete from employee_leaves where id = ?", [lv.id]);
     const emp = await employeeById(lv.employee_id);
+    if (type === "paid" && emp) {
+      const policy = await getPolicy();
+      const month = monthOf(lv.from_date);
+      await getMonthlyBalance(emp, month, policy);
+    }
     await notifyProfile(emp?.user_id, "Leave record removed", `${leaveSummary(emp, type, lv.from_date, lv.to_date)} was removed by HR.`);
     await audit(req.user, "employee_leaves", "delete", lv.id, lv, null, req.body?.reason);
     res.json({ ok: true });
@@ -1273,7 +1442,9 @@ router.get("/register", async (req, res) => {
     const date = String(req.query.date || todayStr());
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: "Invalid date" });
     const settings = await getSettings();
-    const isWeeklyOff = offDays(settings).includes(dayOfWeek(date));
+    const policy = await getPolicy();
+    const dow = dayOfWeek(date);
+    const isWeeklyOff = parseOffDays(policy.standard_weekly_off, "0").includes(dow);
     const holidays = await holidaysIn(date, date);
     const employees = await query(
       "select id, full_name, department, designation, photo_url from employees where status='active' order by full_name"
@@ -1285,11 +1456,11 @@ router.get("/register", async (req, res) => {
     );
     const leaveSet = new Set(leaves.map((l) => l.employee_id));
     const map = new Map(att.map((a) => [a.employee_id, a]));
-    const off = isWeeklyOff || holidays.length > 0;
     const rows = employees.map((e) => {
       const a = map.get(e.id);
       if (a) return { ...a, employee_name: e.full_name, department: e.department, designation: e.designation, photo_url: e.photo_url, marked: true, exception: attendanceException(a, settings, date) };
       const onLeave = leaveSet.has(e.id);
+      const off = offDaysForEmployee(e, policy).includes(dow) || holidays.length > 0;
       return {
         id: `synthetic-${e.id}`,
         employee_id: e.id,
@@ -1305,7 +1476,7 @@ router.get("/register", async (req, res) => {
         exception: null,
       };
     });
-    await sendAttendanceAlerts(date, settings, employees, att, leaveSet);
+    await sendAttendanceAlerts(date, settings, employees, att, leaveSet, policy);
     res.json({
       data: {
         date, rows, settings,
@@ -1332,10 +1503,11 @@ router.post("/mark", async (req, res) => {
     const ids = Array.isArray(b.employee_ids) ? b.employee_ids.map(String).filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ error: "Select at least one employee" });
     const existingEmployees = await query(
-      `select id from employees where id in (${ids.map(() => "?").join(",")})`,
+      `select id, department from employees where id in (${ids.map(() => "?").join(",")})`,
       ids
     );
     const validIds = new Set(existingEmployees.map((r) => r.id));
+    const deptById = new Map(existingEmployees.map((r) => [r.id, r.department]));
     if (!validIds.size) return res.status(400).json({ error: "No valid employees selected" });
 
     if (b.check_in && !isValidTime(b.check_in)) {
@@ -1349,7 +1521,8 @@ router.post("/mark", async (req, res) => {
 
     const checkIn = status === "present" ? (b.check_in || null) : null;
     const checkOut = status === "present" ? (b.check_out || null) : null;
-    const calc = computeTimes({ check_in: checkIn, check_out: checkOut, break_minutes: 0 }, settings);
+    const calcFixed = computeTimes({ check_in: checkIn, check_out: checkOut, break_minutes: 0 }, settings, false);
+    const calcFlexible = computeTimes({ check_in: checkIn, check_out: checkOut, break_minutes: 0 }, settings, true);
 
     let created = 0, updated = 0, locked = 0, skipped = 0;
     for (const date of eachDate(from, to)) {
@@ -1360,6 +1533,7 @@ router.post("/mark", async (req, res) => {
       const byEmp = new Map(existing.map((r) => [r.employee_id, r]));
       for (const empId of validIds) {
         const row = byEmp.get(empId);
+        const calc = isItDepartment(deptById.get(empId)) ? calcFlexible : calcFixed;
         const punchInAt = status === "present" && checkIn ? `${date} ${checkIn}` : null;
         const punchOutAt = status === "present" && checkOut ? `${date} ${checkOut}` : null;
         if (row) {
@@ -1420,9 +1594,11 @@ async function monthSummary(month, employeeId, settings) {
   const att = await query("select * from employee_attendance where attendance_date between ? and ?", [from, to]);
   const leaves = await query("select * from employee_leaves where status='approved' and from_date <= ? and to_date >= ?", [to, from]);
   const period = await periodFor(month);
+  const policy = await getPolicy();
   const dayOf = (v) => String(v).slice(0, 10);
-  const offs = offDays(settings);
-  return employees.map((e) => {
+  const out = [];
+  for (const e of employees) {
+    const offs = offDaysForEmployee(e, policy);
     const join = e.joining_date ? dayOf(e.joining_date) : null;
     const start = join && join > from ? join : from;
     const workingDates = start > end ? [] : eachDate(start, end).filter((d) => !offs.includes(dayOfWeek(d)) && !hset.has(d));
@@ -1446,8 +1622,9 @@ async function monthSummary(month, employeeId, settings) {
     const presentDays = presentDates.size;
     const paidLeave = paidLeaveDates.size;
     const lwp = lwpDates.size;
-    const lateCount = rows.filter((r) => workingSet.has(dayOf(r.attendance_date)) && Number(r.late_minutes) > 0).length;
-    const earlyCount = rows.filter((r) => workingSet.has(dayOf(r.attendance_date)) && Number(r.early_minutes) > 0).length;
+    const isIt = isItDepartment(e.department);
+    const lateCount = isIt ? 0 : rows.filter((r) => workingSet.has(dayOf(r.attendance_date)) && Number(r.late_minutes) > 0).length;
+    const earlyCount = isIt ? 0 : rows.filter((r) => workingSet.has(dayOf(r.attendance_date)) && Number(r.early_minutes) > 0).length;
     const missingCheckoutDays = rows.filter((r) =>
       workingSet.has(dayOf(r.attendance_date)) &&
       (r.punch_in_at || r.check_in) &&
@@ -1463,16 +1640,23 @@ async function monthSummary(month, employeeId, settings) {
     if (lateCount >= 3) flags.push("Frequent late arrival");
     if (earlyCount >= 3) flags.push("Frequent early departure");
     if (missingCheckoutDays > 0) flags.push(`${missingCheckoutDays} missing check-out${missingCheckoutDays === 1 ? "" : "s"}`);
-    return {
+    const ent = await resolveEntitlement(e, month, policy);
+    const paidEntitled = Number(ent.entitled) || 0;
+    out.push({
       employee_id: e.id, employee_name: e.full_name, department: e.department, designation: e.designation,
       photo_url: e.photo_url, monthly_salary: e.monthly_salary,
       working_days: workingDates.length, present_days: presentDays, leave_days: paidLeave,
       lwp_days: lwp, absent_days: absent, late_count: lateCount, early_count: earlyCount,
       worked_minutes: workedMinutes, payable_days: payable, attendance_percent: attendancePercent,
       missing_checkout_days: missingCheckoutDays, flags,
+      paid_leave_entitled: paidEntitled,
+      paid_leave_used: paidLeave,
+      paid_leave_remaining: Math.max(0, paidEntitled - paidLeave),
+      is_it: isItDepartment(e.department),
       period_status: period.status,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 router.get("/monthly-summary", async (req, res) => {
@@ -1525,6 +1709,7 @@ router.get("/pending-approvals", async (req, res) => {
 const AUDIT_MODULE_LABELS = {
   employee_attendance: "Attendance",
   employee_leaves: "Leave",
+  leave_entitlements: "Paid leave entitlement",
   attendance_corrections: "Attendance correction",
   attendance_periods: "Month lock / reopen",
   attendance_settings: "Attendance settings",
@@ -1608,14 +1793,16 @@ async function buildReport(type, q, _user) {
     const leaveSet = new Set(leaves.map((l) => l.employee_id));
     const map = new Map(att.map((a) => [a.employee_id, a]));
     const holiday = (await holidaysIn(date, date))[0] || null;
-    const isWeeklyOff = offDays(settings).includes(dayOfWeek(date));
+    const policy = await getPolicy();
+    const dow = dayOfWeek(date);
     return employees.map((e) => {
       const a = map.get(e.id);
+      const weeklyOff = offDaysForEmployee(e, policy).includes(dow);
       let status = "absent";
       if (a) status = a.status;
       else if (leaveSet.has(e.id)) status = "leave";
       else if (holiday) status = "holiday";
-      else if (isWeeklyOff) status = "weekly_off";
+      else if (weeklyOff) status = "weekly_off";
       return {
         date, employee: e.full_name, department: e.department || "", designation: e.designation || "",
         status, check_in: a?.check_in || "", check_out: a?.check_out || "",
@@ -1676,22 +1863,25 @@ async function buildReport(type, q, _user) {
   }
   if (type === "late") {
     const last = daysInMonth(month);
-    return query(
+    const rows = await query(
       `select a.attendance_date, e.full_name as employee, e.department, a.check_in, a.check_out, a.late_minutes, a.early_minutes, a.source, a.remark
        from employee_attendance a join employees e on e.id = a.employee_id
        where a.attendance_date between ? and ? and (a.late_minutes > 0 or a.early_minutes > 0)
        order by a.attendance_date desc, e.full_name`,
       [`${month}-01`, `${month}-${String(last).padStart(2, "0")}`]
     );
+    // IT team has flexible timing, so it never appears in late/early reports.
+    return rows.filter((r) => !isItDepartment(r.department));
   }
   if (type === "leave") {
     const last = daysInMonth(month);
-    return query(
+    const rows = await query(
       `select l.from_date, l.to_date, e.full_name as employee, e.department, l.leave_type, l.days, l.status, l.reason
        from employee_leaves l join employees e on e.id = l.employee_id
        where l.from_date <= ? and l.to_date >= ? and l.status in ('pending', 'approved') order by l.from_date desc`,
       [`${month}-${String(last).padStart(2, "0")}`, `${month}-01`]
     );
+    return rows.map((r) => ({ ...r, leave_type: leaveTypeLabel(r.leave_type) }));
   }
   if (type === "audit") {
     const last = daysInMonth(month);

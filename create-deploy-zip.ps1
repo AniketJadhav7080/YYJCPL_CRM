@@ -36,6 +36,7 @@ Copy-Item "mysql\attendance-advanced.sql" "$deployDir\mysql\attendance-advanced.
 Copy-Item "mysql\client-requirement-fields.sql" "$deployDir\mysql\client-requirement-fields.sql"
 Copy-Item "mysql\client-changes-docs-roles-leaves.sql" "$deployDir\mysql\client-changes-docs-roles-leaves.sql"
 Copy-Item "mysql\crm-tracker.sql" "$deployDir\mysql\crm-tracker.sql"
+Copy-Item "mysql\monthly-paid-leave.sql" "$deployDir\mysql\monthly-paid-leave.sql"
 Copy-Item "DEPLOY-NOTES.md" "$deployDir\DEPLOY-NOTES.md"
 
 # Copy ESM entry points and root manifest (dependencies match package.json)
@@ -101,6 +102,7 @@ $hasSql = ($names | Where-Object { $_ -eq 'mysql/client-requirement-fields.sql' 
 $hasAttSql = ($names | Where-Object { $_ -eq 'mysql/attendance-advanced.sql' }).Count
 $hasNewSql = ($names | Where-Object { $_ -eq 'mysql/client-changes-docs-roles-leaves.sql' }).Count
 $hasCrmSql = ($names | Where-Object { $_ -eq 'mysql/crm-tracker.sql' }).Count
+$hasPaidLeaveSql = ($names | Where-Object { $_ -eq 'mysql/monthly-paid-leave.sql' }).Count
 $hasCrmRoute = ($names | Where-Object { $_ -eq 'server/src/routes/crm.js' }).Count
 $hasMailer = ($names | Where-Object { $_ -eq 'server/src/mailer.js' }).Count
 $hasServerPkg = ($names | Where-Object { $_ -eq 'server/package.json' }).Count
@@ -117,10 +119,11 @@ Write-Host ("client-requirement-fields.sql (must be 1): {0}" -f $hasSql)
 Write-Host ("attendance-advanced.sql (must be 1): {0}" -f $hasAttSql)
 Write-Host ("client-changes-docs-roles-leaves.sql (must be 1): {0}" -f $hasNewSql)
 Write-Host ("crm-tracker.sql (must be 1): {0}" -f $hasCrmSql)
+Write-Host ("monthly-paid-leave.sql (must be 1): {0}" -f $hasPaidLeaveSql)
 Write-Host ("server/src/routes/crm.js (must be 1): {0}" -f $hasCrmRoute)
 Write-Host ("server/src/mailer.js (must be 1): {0}" -f $hasMailer)
 Write-Host ("server/package.json (must be 1): {0}" -f $hasServerPkg)
-if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1 -or $hasCrmSql -ne 1 -or $hasCrmRoute -ne 1 -or $hasMailer -ne 1 -or $hasServerPkg -ne 1) {
+if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1 -or $hasCrmSql -ne 1 -or $hasPaidLeaveSql -ne 1 -or $hasCrmRoute -ne 1 -or $hasMailer -ne 1 -or $hasServerPkg -ne 1) {
     Write-Host "`nVERIFICATION FAILED - do not ship this zip!" -ForegroundColor Red
     exit 1
 }
