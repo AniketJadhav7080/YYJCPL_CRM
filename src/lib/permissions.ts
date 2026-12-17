@@ -3,6 +3,7 @@ import type { UserRole } from "./types";
 export const ALL_MODULES = [
   "dashboard",
   "clients",
+  "crm",
   "candidates",
   "requirements",
   "pipeline",
@@ -26,6 +27,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, ModuleKey[]> = {
   hr_manager: [
     "dashboard",
     "clients",
+    "crm",
     "candidates",
     "requirements",
     "pipeline",
@@ -49,6 +51,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, ModuleKey[]> = {
   sales_executive: [
     "dashboard",
     "clients",
+    "crm",
     "requirements",
     "sales",
     "hrms",
@@ -83,6 +86,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, ModuleKey[]> = {
   ],
   personal_assistant: [
     "dashboard",
+    "crm",
     "candidates",
     "pipeline",
     "hrms",
@@ -92,6 +96,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, ModuleKey[]> = {
   operational_executive: [
     "dashboard",
     "clients",
+    "crm",
     "requirements",
     "staffing",
     "franchise",

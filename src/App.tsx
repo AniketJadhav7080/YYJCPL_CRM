@@ -7,6 +7,7 @@ import LoginPage from "./pages/LoginPage";
 import DashboardLayout from "./layouts/DashboardLayout";
 import DashboardPage from "./pages/dashboard/DashboardPage";
 import ClientsPage from "./pages/dashboard/ClientsPage";
+import CrmTrackerPage from "./pages/dashboard/crm/CrmTrackerPage";
 import CandidatesPage from "./pages/dashboard/CandidatesPage";
 import RequirementsPage from "./pages/dashboard/RequirementsPage";
 import PipelinePage from "./pages/dashboard/PipelinePage";
@@ -55,6 +56,7 @@ function RequireClientStaffing({ children }: { children: React.ReactNode }) {
 
 const SCOPED_PAGES: Record<string, { comp: React.ComponentType; module: ModuleKey }> = {
   clients: { comp: ClientsPage, module: "clients" },
+  crm: { comp: CrmTrackerPage, module: "crm" },
   candidates: { comp: CandidatesPage, module: "candidates" },
   requirements: { comp: RequirementsPage, module: "requirements" },
   pipeline: { comp: PipelinePage, module: "pipeline" },

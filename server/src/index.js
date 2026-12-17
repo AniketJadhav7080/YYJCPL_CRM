@@ -7,6 +7,7 @@ import dotenv from "dotenv";
 import authRouter from "./routes/auth.js";
 import uploadRouter from "./routes/upload.js";
 import attendanceRouter from "./routes/attendance.js";
+import crmRouter from "./routes/crm.js";
 import { crudRouter } from "./routes/crud.js";
 import { TABLES } from "./config.js";
 
@@ -30,6 +31,7 @@ app.get("/api/health", (req, res) => res.json({ ok: true }));
 app.use("/api/auth", authRouter);
 app.use("/api/upload", uploadRouter);
 app.use("/api/attendance", attendanceRouter);
+app.use("/api/crm", crmRouter);
 
 for (const table of Object.keys(TABLES)) {
   app.use(`/api/${table}`, crudRouter(table));

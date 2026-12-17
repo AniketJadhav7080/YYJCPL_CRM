@@ -3,7 +3,8 @@ import DataTable, { type Column } from "../../components/DataTable";
 import Modal from "../../components/Modal";
 import { useCrud } from "../../lib/useCrud";
 import { fileUrl } from "../../lib/supabase/client";
-import { Plus, Phone, Calendar, FileText, Building2, Users, Upload } from "lucide-react";
+import { Plus, Phone, Calendar, FileText, Building2, Users, Upload, Target } from "lucide-react";
+import CompanyTracker from "./crm/CompanyTracker";
 
 interface Client {
   id: string; company_name: string; industry: string | null; website: string | null;
@@ -33,7 +34,7 @@ export default function ClientsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState(defaultForm);
-  const [tab, setTab] = useState("contacts");
+  const [tab, setTab] = useState("tracker");
   const [contacts, setContacts] = useState<any[]>([]);
   const [agreements, setAgreements] = useState<any[]>([]);
   const [followups, setFollowups] = useState<any[]>([]);
@@ -76,7 +77,7 @@ export default function ClientsPage() {
 
   const openDetail = async (item: Client) => {
     setSelected(item);
-    setTab("contacts");
+    setTab("tracker");
     setDetailOpen(true);
     await fetchDetails(item.id);
   };
@@ -146,7 +147,7 @@ export default function ClientsPage() {
           </div>
         </form>
       </Modal>
-      <Modal open={detailOpen} onClose={() => setDetailOpen(false)} title={selected?.company_name || "Client Details"}>
+      <Modal open={detailOpen} onClose={() => setDetailOpen(false)} title={selected?.company_name || "Client Details"} wide>
         {selected && (
           <div>
             <div className="grid grid-cols-3 gap-3 mb-5 text-sm bg-slate-50 rounded-lg p-4">
@@ -161,19 +162,21 @@ export default function ClientsPage() {
               <div><span className="text-slate-500">Coordinator Contact:</span> <span className="font-medium">{selected.coordinator_contact || "—"}</span></div>
               <div><span className="text-slate-500">Assigned Person:</span> <span className="font-medium">{selected.assigned_person || "—"}</span></div>
             </div>
-            <div className="flex gap-1 border-b border-slate-200 mb-4">
+            <div className="flex gap-1 border-b border-slate-200 mb-4 overflow-x-auto">
               {[
+                { key: "tracker", label: "CRM Tracker", count: 0, icon: Target },
                 { key: "contacts", label: "Contacts", count: contacts.length, icon: Phone },
                 { key: "agreements", label: "Agreements", count: agreements.length, icon: FileText },
                 { key: "followups", label: "Follow-ups", count: followups.length, icon: Calendar },
                 { key: "documents", label: "Documents", count: clientDocs.length, icon: Building2 },
                 { key: "users", label: "Users", count: linkedUsers.length, icon: Users },
               ].map((t) => (
-                <button key={t.key} onClick={() => setTab(t.key)} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition cursor-pointer ${tab === t.key ? "border-blue-600 text-blue-600" : "border-transparent text-slate-500 hover:text-slate-700"}`}>
+                <button key={t.key} onClick={() => setTab(t.key)} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition cursor-pointer whitespace-nowrap ${tab === t.key ? "border-blue-600 text-blue-600" : "border-transparent text-slate-500 hover:text-slate-700"}`}>
                   <t.icon size={14} /> {t.label} {t.count > 0 && <span className="bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded-full text-[10px]">{t.count}</span>}
                 </button>
               ))}
             </div>
+            {tab === "tracker" && <CompanyTracker clientId={selected.id} onChanged={() => { if (selected) fetchDetails(selected.id); }} />}
             {tab === "contacts" && (
               <div>
                 <div className="flex justify-end mb-3">

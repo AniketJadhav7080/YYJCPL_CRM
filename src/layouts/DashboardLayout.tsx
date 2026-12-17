@@ -5,6 +5,7 @@ import Sidebar from "../components/Sidebar";
 import { useAuth } from "../contexts/AuthContext";
 import { USER_ROLES } from "../lib/types";
 import { supabase, refreshCurrentUser } from "../lib/supabase/client";
+import { api } from "../lib/attendanceApi";
 import Avatar from "../components/Avatar";
 
 export default function DashboardLayout() {
@@ -51,6 +52,32 @@ export default function DashboardLayout() {
     })();
     return () => { cancelled = true; };
   }, [user?.id, user?.email, user?.avatar_url]);
+
+  // CRM usage heartbeat: records how long each employee has the CRM open so the
+  // CRM Tracker -> Employee Report can show time spent in CRM between 10:00-19:00.
+  useEffect(() => {
+    if (!user?.id) return;
+    const KEY = "yyjcpl_crm_session";
+    let sid = sessionStorage.getItem(KEY);
+    if (!sid || !/^[a-zA-Z0-9_-]{8,64}$/.test(sid)) {
+      sid = `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+      sessionStorage.setItem(KEY, sid);
+    }
+    let stopped = false;
+    const ping = () => {
+      if (stopped || document.visibilityState === "hidden") return;
+      api("/api/crm/heartbeat", { method: "POST", body: JSON.stringify({ session_id: sid }) }).catch(() => {});
+    };
+    ping();
+    const timer = setInterval(ping, 60000);
+    const onVisible = () => { if (document.visibilityState === "visible") ping(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {

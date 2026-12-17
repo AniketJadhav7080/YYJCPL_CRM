@@ -35,6 +35,7 @@ Copy-Item "mysql\schema.sql" "$deployDir\mysql\schema.sql"
 Copy-Item "mysql\attendance-advanced.sql" "$deployDir\mysql\attendance-advanced.sql"
 Copy-Item "mysql\client-requirement-fields.sql" "$deployDir\mysql\client-requirement-fields.sql"
 Copy-Item "mysql\client-changes-docs-roles-leaves.sql" "$deployDir\mysql\client-changes-docs-roles-leaves.sql"
+Copy-Item "mysql\crm-tracker.sql" "$deployDir\mysql\crm-tracker.sql"
 Copy-Item "DEPLOY-NOTES.md" "$deployDir\DEPLOY-NOTES.md"
 
 # Copy ESM entry points and root manifest (dependencies match package.json)
@@ -56,6 +57,15 @@ DB_PASSWORD=your_db_password
 DB_NAME=your_db_name
 JWT_SECRET=your_jwt_secret
 CORS_ORIGIN=https://crm.tuktuk.live
+PUBLIC_APP_URL=https://crm.tuktuk.live
+# CRM proposal email - configure ONE option:
+# SMTP_HOST=smtp.yourdomain.com
+# SMTP_PORT=587
+# SMTP_SECURE=false
+# SMTP_USER=sales@yourdomain.com
+# SMTP_PASS=your_smtp_password
+# MAIL_FROM="YYJCPL <sales@yourdomain.com>"
+# RESEND_API_KEY=re_xxxxxxxx
 "@
 Set-Content -Path "$deployDir\.env.example" -Value $envExample -Encoding utf8
 
@@ -90,6 +100,10 @@ $hasAttendance = ($names | Where-Object { $_ -eq 'server/src/routes/attendance.j
 $hasSql = ($names | Where-Object { $_ -eq 'mysql/client-requirement-fields.sql' }).Count
 $hasAttSql = ($names | Where-Object { $_ -eq 'mysql/attendance-advanced.sql' }).Count
 $hasNewSql = ($names | Where-Object { $_ -eq 'mysql/client-changes-docs-roles-leaves.sql' }).Count
+$hasCrmSql = ($names | Where-Object { $_ -eq 'mysql/crm-tracker.sql' }).Count
+$hasCrmRoute = ($names | Where-Object { $_ -eq 'server/src/routes/crm.js' }).Count
+$hasMailer = ($names | Where-Object { $_ -eq 'server/src/mailer.js' }).Count
+$hasServerPkg = ($names | Where-Object { $_ -eq 'server/package.json' }).Count
 $check.Dispose()
 
 Write-Host "`n--- ZIP verification ---" -ForegroundColor Cyan
@@ -102,7 +116,11 @@ Write-Host ("server/src/routes/attendance.js (must be 1): {0}" -f $hasAttendance
 Write-Host ("client-requirement-fields.sql (must be 1): {0}" -f $hasSql)
 Write-Host ("attendance-advanced.sql (must be 1): {0}" -f $hasAttSql)
 Write-Host ("client-changes-docs-roles-leaves.sql (must be 1): {0}" -f $hasNewSql)
-if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1) {
+Write-Host ("crm-tracker.sql (must be 1): {0}" -f $hasCrmSql)
+Write-Host ("server/src/routes/crm.js (must be 1): {0}" -f $hasCrmRoute)
+Write-Host ("server/src/mailer.js (must be 1): {0}" -f $hasMailer)
+Write-Host ("server/package.json (must be 1): {0}" -f $hasServerPkg)
+if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1 -or $hasCrmSql -ne 1 -or $hasCrmRoute -ne 1 -or $hasMailer -ne 1 -or $hasServerPkg -ne 1) {
     Write-Host "`nVERIFICATION FAILED - do not ship this zip!" -ForegroundColor Red
     exit 1
 }

@@ -5,7 +5,7 @@ import {
   LayoutDashboard, Users, UserCheck, ClipboardList, GitBranch,
   Building2, Store, Briefcase, PhoneCall, Wallet, FileText,
   BarChart3, Bell, Shield, ChevronLeft, ChevronRight,
-  ChevronDown, Check,
+  ChevronDown, Check, Target,
 } from "lucide-react";
 import { ROLE_PERMISSIONS } from "../lib/permissions";
 import { type UserRole } from "../lib/types";
@@ -18,6 +18,7 @@ interface NavItem {
 
 const businessNav: NavItem[] = [
   { label: "Clients", href: "/dashboard/clients", icon: Users, module: "clients" },
+  { label: "CRM Tracker", href: "/dashboard/crm", icon: Target, module: "crm" },
   { label: "Candidates", href: "/dashboard/candidates", icon: UserCheck, module: "candidates" },
   { label: "Requirements", href: "/dashboard/requirements", icon: ClipboardList, module: "requirements" },
   { label: "Pipeline", href: "/dashboard/pipeline", icon: GitBranch, module: "pipeline" },

@@ -58,6 +58,19 @@ function toSqlValue(col, value) {
 
 const HRMS_TABLES = new Set(["employees", "employee_attendance", "employee_leaves", "payroll"]);
 
+// IST timestamp for CRM activity rows (client_followups added from the Clients
+// page are reflected in the CRM employee report).
+function crudIstNow() {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(new Date());
+  const get = (t) => parts.find((p) => p.type === t)?.value || "00";
+  let hour = get("hour");
+  if (hour === "24") hour = "00";
+  return `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}:${get("second")}`;
+}
+
 // See ALL branches + departments for these tables (same visibility as Owner/HR).
 function isGlobalView(user, table) {
   return GLOBAL_VIEW_ROLES.has(user.role) && GLOBAL_VIEW_TABLES.has(table);
@@ -394,6 +407,12 @@ export function crudRouter(table) {
           }
         }
 
+        // Attribute client follow-ups to the signed-in user so the CRM
+        // employee report can show who performed the follow-up.
+        if (table === "client_followups" && cols.includes("done_by") && !data.done_by) {
+          data.done_by = req.user.id;
+        }
+
         if (!data.id) data.id = randomUUID();
         if (!cols.includes("id")) delete data.id;
 
@@ -404,6 +423,21 @@ export function crudRouter(table) {
         const sql = `insert into \`${table}\` (${insertCols.map((c) => `\`${c}\``).join(", ")}) values (${insertCols.map(() => "?").join(", ")})`;
         await query(sql, values);
         out.push({ ...data, id: data.id });
+
+        // Mirror a client follow-up into the CRM activity timeline (used by the
+        // company tracker and the full-day employee report). Never let a
+        // not-yet-run crm-tracker.sql migration break follow-ups.
+        if (table === "client_followups") {
+          try {
+            const empId = await ownEmployeeId(req.user);
+            await query(
+              "insert into crm_task_activities (id, task_id, client_id, employee_id, actor_user_id, activity_type, title, notes, occurred_at) values (?,?,?,?,?,?,?,?,?)",
+              [randomUUID(), data.task_id || null, data.client_id || null, empId || null, req.user.id, "follow_up", "Client follow-up", String(data.notes || "Follow-up added").slice(0, 500), crudIstNow()]
+            );
+          } catch (e) {
+            if (e?.code !== "ER_NO_SUCH_TABLE") console.error("[CRUD client_followups activity]", e.message);
+          }
+        }
       }
       res.status(201).json({ data: bodyList.length === 1 ? out[0] : out, count: out.length });
     } catch (err) {

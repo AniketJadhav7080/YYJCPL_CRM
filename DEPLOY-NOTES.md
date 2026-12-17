@@ -8,7 +8,28 @@
 
 ## 1. What changed in this build
 
-### HR controls + live board drill-down (latest)
+### CRM Tracker + Proposal Letters + Employee CRM Report (latest)
+- **Company click → CRM Tracker (default tab):** opening any company in **Clients** now shows the 360° tracker first:
+  - **Task kiske through aaya (source):** lead / referral / website / cold call / inbound / existing client / other + reference person or campaign.
+  - **7-step flow:** Task Lead → Follow Up → Proposal Sent → Proposal Signed → Project Start → Project Mid → Project Closed, with reached steps ticked and their timestamp.
+  - **Assigned employees & count:** every task lists who is working on it, how many employees are working, and lets sales/admin add or remove employees.
+  - **Financial status:** contract/project value (tasks + agreements), payment received, payment pending, invoiced; payment list merged from Sales Payments + Receipts; invoices and agreements listed. **Add Payment** writes into `sales_payments` so Accounts sees it too.
+  - **Activity timeline:** every stage change, follow-up, activity, proposal and payment for that company.
+- **CRM Tracker page (new sidebar item):** company cards with current stage, active/total tasks and search; opens the same 360° tracker. Visible to the same roles that can read Clients; edits limited to Owner, Director, HR Manager, Sales Executive, Operational Executive and Personal Assistant.
+- **Proposal letters inside CRM:** draft a letter (title, amount, optional task link, letter body, optional PDF/DOC/image attachment), save as draft, edit, then **Send Email** from CRM. The email contains the letter + a public link. The link is valid for **72 hours** after sending; after that it shows “This proposal link has expired … valid for 72 hours”. Resending restarts the 72 hours. Sent proposals stay visible in CRM with a live countdown and cannot be edited or deleted. **Mark Signed** stores the signer name and auto-advances the linked task to **Proposal Signed** (sending auto-advances it to **Proposal Sent**).
+- **Email configuration required:** proposal emails are sent through SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, optional `SMTP_SECURE`) **or** Resend (`RESEND_API_KEY`). Set these in `server/.env`; without them the Send button returns a clear “Email is not configured” message and the proposal stays a draft. Set `PUBLIC_APP_URL=https://crm.tuktuk.live` so emailed links point at the CRM domain.
+- **Client follow-ups count as CRM activity:** adding a follow-up from the Clients page now records who did it and shows in the company timeline and the employee report.
+- **Full-day employee CRM report (HR/Owner/Director/Operational Executive):** CRM Tracker → **Employee Report** for any date shows each employee’s attendance/office time, approved leave, **CRM time inside 10:00–19:00 IST** (tracked by the open-CRM heartbeat every minute while the tab is visible), activities performed (with time, company, task), assigned tasks, and a full-day drill-down; export to CSV.
+- **Permissions:** read (company list/summary) = roles that can read Clients; write = super_admin, director, hr_manager, sales_executive, operational_executive, personal_assistant; employee report = super_admin, director, hr_manager, operational_executive; CRM heartbeat = all signed-in staff.
+
+**Deploy steps for this build (in addition to the usual unzip + restart):**
+1. Extract `yyjcpl-crm-mysql.zip` at the project root (`/home/ubuntu/crm-app-new`) with `unzip -o`.
+2. On the server run `npm install --omit=dev` in **both** the project root and `server/` (new dependency `nodemailer`). The API refuses SMTP sending with a clear message until this is done.
+3. Run the new idempotent migration on the production DB: `mysql -u <user> -p <db> < mysql/crm-tracker.sql` (adds `crm_tasks`, `crm_task_assignees`, `crm_task_activities`, `crm_proposals`, `crm_work_sessions`; does not touch existing tables).
+4. Add email settings (`SMTP_*`/`MAIL_FROM` or `RESEND_API_KEY`, and `PUBLIC_APP_URL`) to `server/.env`.
+5. `pm2 restart crm-api` and `pm2 flush crm-api`. Hard-refresh the browser (Ctrl+Shift+R).
+
+### HR controls + live board drill-down (previous)
 - **HR can manage breaks like staff:** in HRMS → **My Attendance**, HR/Owner see **Start Break / End Break** even when the day was pre-marked by HR with a check-out time. Ending the break deducts the break minutes from worked time.
 - **HR can manage anyone's break:** HRMS → **Attendance → Live Board** now has a **On break / Off break** action for each employee in a card drill-down (today only).
 - **Delete attendance (HR/Owner):** a **Delete** action is available in **Day Register** rows and in the Live Board card drill-down. It asks for confirmation, respects a closed month, and is written to the Audit Trail. Use it when an employee checked in but is actually on leave, then record the leave normally.
