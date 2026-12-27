@@ -310,12 +310,6 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
 
   return (
     <div className={`space-y-5 ${busyCls}`}>
-      {!data.email_configured && canWrite && (
-        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2.5 rounded-lg text-xs flex items-start gap-2">
-          <AlertCircle size={15} className="mt-0.5 shrink-0" />
-          <span>To send proposal emails, configure SMTP (<code className="bg-amber-100 px-1 rounded">SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM</code>) or <code className="bg-amber-100 px-1 rounded">RESEND_API_KEY</code> in the server <code className="bg-amber-100 px-1 rounded">.env</code> file. You can still save proposal drafts, but emails will not be sent until this is configured.</span>
-        </div>
-      )}
       {actionError && (
         <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm flex items-start justify-between gap-3">
           <span className="flex items-start gap-2"><AlertCircle size={16} className="mt-0.5 shrink-0" /> {actionError}</span>
