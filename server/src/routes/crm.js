@@ -65,6 +65,7 @@ const num = (v, fallback = 0) => {
 };
 const str = (v, max = 20000) => (v == null ? null : String(v).slice(0, max));
 const emailOk = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
+const isPdfUrl = (url) => /\.pdf$/i.test(String(url || "").split("?")[0]);
 
 function fail(res, e, fallback = "Something went wrong. Please try again.") {
   console.error("[crm]", e);
@@ -175,7 +176,7 @@ router.get("/public/proposals/:token", async (req, res) => {
     const company = clientRows[0]?.company_name || "";
     const badge = p.status === "signed" ? "Accepted / Signed" : p.status === "rejected" ? "Declined" : "Valid for 72 hours after sending";
     const expiryLine = p.status === "sent" && p.expires_at ? `<p style="color:#64748b;font-size:13px">Link valid until ${escHtml(String(p.expires_at).slice(0, 16))} IST</p>` : "";
-    const fileLine = p.file_url ? `<p><a href="${escHtml(p.file_url)}" style="color:#2563eb">Download attached proposal file</a></p>` : "";
+    const fileLine = p.file_url ? `<p style="margin:22px 0 8px"><a href="${escHtml(p.file_url)}" target="_blank" rel="noopener" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:11px 20px;border-radius:8px;font-weight:600;font-size:14px">View / Download Proposal PDF</a>${p.file_name ? `<span style="display:block;color:#64748b;font-size:12px;margin-top:8px">${escHtml(p.file_name)}</span>` : ""}</p>` : "";
     res.set("Content-Type", "text/html; charset=utf-8");
     res.set("X-Frame-Options", "DENY");
     res.set("Cache-Control", "no-store");
@@ -190,7 +191,7 @@ router.get("/public/proposals/:token", async (req, res) => {
 </div>
 <p style="color:#64748b;margin:8px 0 20px">${escHtml(company)}${p.proposal_number ? ` &middot; ${escHtml(p.proposal_number)}` : ""}${Number(p.amount) > 0 ? ` &middot; ${escHtml(money(p.amount))}` : ""}</p>
 <hr style="border:none;border-top:1px solid #e2e8f0;margin:0 0 20px">
-<div style="font-size:15px;color:#334155">${textToHtml(p.content || "Please see the attached proposal document.")}</div>
+${String(p.content || "").trim() ? `<div style="font-size:15px;color:#334155">${textToHtml(p.content)}</div>` : `<p style="font-size:15px;color:#334155;margin:0">${p.file_url ? "Please find the proposal document using the button below." : "Please see the attached proposal document."}</p>`}
 ${fileLine}${expiryLine}
 </div></div></body></html>`);
   } catch (e) {
@@ -573,7 +574,9 @@ router.post("/clients/:id/proposals", async (req, res) => {
     const body = req.body || {};
     const title = String(body.title || "").trim();
     if (!title) return res.status(400).json({ error: "Proposal title is required" });
-    if (!String(body.content || "").trim() && !body.file_url) return res.status(400).json({ error: "Write the proposal letter or attach a file" });
+    const fileUrl = str(body.file_url, 1000) || null;
+    if (!fileUrl) return res.status(400).json({ error: "Upload the proposal PDF" });
+    if (!isPdfUrl(fileUrl)) return res.status(400).json({ error: "Proposal document must be a PDF file" });
     let taskId = body.task_id ? String(body.task_id) : null;
     if (taskId) {
       const t = await query("select id from crm_tasks where id = ? and client_id = ? limit 1", [taskId, clientId]);
@@ -587,7 +590,7 @@ router.post("/clients/:id/proposals", async (req, res) => {
     await query(
       `insert into crm_proposals (id, client_id, task_id, proposal_number, title, content, amount, file_url, file_name, status, token, created_by, created_at, updated_at)
        values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [id, clientId, taskId, proposalNumber, title, str(body.content, 60000) || null, num(body.amount), str(body.file_url, 1000) || null, str(body.file_name, 300) || null, "draft", token, req.user.id, now, now]
+      [id, clientId, taskId, proposalNumber, title, null, num(body.amount), fileUrl, str(body.file_name, 300) || null, "draft", token, req.user.id, now, now]
     );
     const empId = await ownEmployeeId(req.user);
     await logActivity({ taskId, clientId, employeeId: empId, actorUserId: req.user.id, type: "note", title: `Proposal drafted: ${title}`, notes: proposalNumber, occurredAt: now });
@@ -605,12 +608,19 @@ router.patch("/proposals/:id", async (req, res) => {
     const body = req.body || {};
     const sets = [];
     const params = [];
-    for (const [k, max] of Object.entries({ title: 500, proposal_number: 100, content: 60000, file_url: 1000, file_name: 300 })) {
+    for (const [k, max] of Object.entries({ title: 500, proposal_number: 100, content: 60000, file_name: 300 })) {
       if (body[k] !== undefined) {
         if (k === "title" && !String(body[k] || "").trim()) return res.status(400).json({ error: "Proposal title is required" });
         sets.push(`\`${k}\` = ?`);
         params.push(str(body[k], max) || null);
       }
+    }
+    if (body.file_url !== undefined) {
+      const fileUrl = str(body.file_url, 1000) || null;
+      if (!fileUrl) return res.status(400).json({ error: "Upload the proposal PDF" });
+      if (!isPdfUrl(fileUrl)) return res.status(400).json({ error: "Proposal document must be a PDF file" });
+      sets.push("`file_url` = ?");
+      params.push(fileUrl);
     }
     if (body.amount !== undefined) { sets.push("`amount` = ?"); params.push(num(body.amount)); }
     if (body.task_id !== undefined) { sets.push("`task_id` = ?"); params.push(body.task_id ? String(body.task_id) : null); }
@@ -656,14 +666,18 @@ router.post("/proposals/:id/send", async (req, res) => {
       <div style="border:1px solid #e2e8f0;border-radius:12px;padding:20px 24px;margin:16px 0">
         <h2 style="margin:0 0 4px;font-size:20px">${escHtml(p.title)}</h2>
         <p style="color:#64748b;font-size:13px;margin:0 0 14px">${escHtml(company)}${p.proposal_number ? ` &middot; ${escHtml(p.proposal_number)}` : ""}${Number(p.amount) > 0 ? ` &middot; ${escHtml(money(p.amount))}` : ""}</p>
-        <div style="font-size:14px;color:#334155">${textToHtml(p.content || "Please see the attached proposal document.")}</div>
-        ${p.file_url ? `<p style="margin-top:12px"><a href="${escHtml(p.file_url.startsWith("http") ? p.file_url : base + p.file_url)}" style="color:#2563eb">View attached file</a></p>` : ""}
+        ${p.file_url ? `<p style="font-size:14px;color:#334155;margin:0 0 12px">Please find the proposal PDF using the link below.</p>` : ""}
+        ${String(p.content || "").trim() ? `<div style="font-size:14px;color:#334155">${textToHtml(p.content)}</div>` : ""}
+        ${!p.file_url && !String(p.content || "").trim() ? `<p style="font-size:14px;color:#334155">Please see the attached proposal document.</p>` : ""}
+        ${p.file_url ? `<p style="margin-top:12px"><a href="${escHtml(p.file_url.startsWith("http") ? p.file_url : base + p.file_url)}" style="color:#2563eb;font-weight:600">View / Download Proposal PDF${p.file_name ? ` (${escHtml(p.file_name)})` : ""}</a></p>` : ""}
         <p style="margin-top:18px"><a href="${escHtml(link)}" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:14px">View proposal online</a></p>
         <p style="color:#64748b;font-size:12px;margin-top:12px">This online link stays valid for ${PROPOSAL_VALID_HOURS} hours after sending.</p>
       </div>
       <p style="color:#475569;font-size:14px">Regards,<br>${escHtml(sender)}<br>YYJCPL</p>
     </div>`;
-    const text = `${note ? note + "\n\n" : ""}${p.title}\n${company}${p.proposal_number ? ` · ${p.proposal_number}` : ""}${Number(p.amount) > 0 ? ` · ${money(p.amount)}` : ""}\n\n${p.content || "Please see the attached proposal document."}\n\nView online (valid ${PROPOSAL_VALID_HOURS} hours): ${link}\n\nRegards,\n${sender}\nYYJCPL`;
+    const bodyText = String(p.content || "").trim() || (p.file_url ? "Please find the proposal PDF using the link below." : "Please see the attached proposal document.");
+    const pdfTextLine = p.file_url ? `Proposal PDF: ${p.file_url.startsWith("http") ? p.file_url : base + p.file_url}\n\n` : "";
+    const text = `${note ? note + "\n\n" : ""}${p.title}\n${company}${p.proposal_number ? ` · ${p.proposal_number}` : ""}${Number(p.amount) > 0 ? ` · ${money(p.amount)}` : ""}\n\n${bodyText}\n\n${pdfTextLine}View online (valid ${PROPOSAL_VALID_HOURS} hours): ${link}\n\nRegards,\n${sender}\nYYJCPL`;
 
     try {
       await sendMail({ to, subject, text, html });
@@ -753,6 +767,63 @@ router.post("/clients/:id/payments", async (req, res) => {
       title: `Payment recorded: ${money(amount)}`, notes: `${data.status}${data.method ? ` · ${data.method}` : ""} · ${data.payment_date}`,
     });
     res.status(201).json({ ok: true, id: data.id });
+  } catch (e) { fail(res, e); }
+});
+
+// Edit a payment recorded from CRM (same sales_payments row Accounts reads).
+router.patch("/payments/:id", async (req, res) => {
+  try {
+    if (!CRM_WRITE_ROLES.has(req.user.role)) return res.status(403).json({ error: "You do not have permission to modify CRM Tracker" });
+    const rows = await query("select * from sales_payments where id = ? limit 1", [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: "Payment not found" });
+    const cur = rows[0];
+    const body = req.body || {};
+    const sets = [];
+    const params = [];
+    if (body.amount !== undefined) {
+      const amount = num(body.amount);
+      if (!(amount > 0)) return res.status(400).json({ error: "Enter a payment amount greater than 0" });
+      sets.push("`amount` = ?"); params.push(amount);
+    }
+    if (body.payment_date !== undefined) {
+      if (!isDateStr(body.payment_date)) return res.status(400).json({ error: "Enter a valid payment date" });
+      sets.push("`payment_date` = ?"); params.push(body.payment_date);
+    }
+    if (body.method !== undefined) { sets.push("`method` = ?"); params.push(str(body.method, 100) || null); }
+    if (body.status !== undefined) {
+      if (!["pending", "completed", "failed"].includes(body.status)) return res.status(400).json({ error: "Invalid payment status" });
+      sets.push("`status` = ?"); params.push(body.status);
+    }
+    if (!sets.length) return res.status(400).json({ error: "No changes provided" });
+    await query(`update sales_payments set ${sets.join(", ")} where id = ?`, [...params, cur.id]);
+    const nextAmount = body.amount !== undefined ? num(body.amount) : num(cur.amount);
+    const nextStatus = body.status !== undefined ? body.status : cur.status;
+    const nextDate = body.payment_date !== undefined ? body.payment_date : String(cur.payment_date || "").slice(0, 10);
+    const empId = await ownEmployeeId(req.user);
+    await logActivity({
+      clientId: cur.client_id || null, employeeId: empId, actorUserId: req.user.id, type: "payment",
+      title: `Payment updated: ${money(nextAmount)}`,
+      notes: `Was ${money(cur.amount)} · ${cur.status} · ${String(cur.payment_date || "").slice(0, 10)} → Now ${nextStatus} · ${nextDate}`,
+    });
+    res.json({ ok: true });
+  } catch (e) { fail(res, e); }
+});
+
+// Delete a payment recorded from CRM.
+router.delete("/payments/:id", async (req, res) => {
+  try {
+    if (!CRM_WRITE_ROLES.has(req.user.role)) return res.status(403).json({ error: "You do not have permission to modify CRM Tracker" });
+    const rows = await query("select * from sales_payments where id = ? limit 1", [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: "Payment not found" });
+    const cur = rows[0];
+    await query("delete from sales_payments where id = ?", [cur.id]);
+    const empId = await ownEmployeeId(req.user);
+    await logActivity({
+      clientId: cur.client_id || null, employeeId: empId, actorUserId: req.user.id, type: "payment",
+      title: `Payment removed: ${money(cur.amount)}`,
+      notes: `${cur.status}${cur.method ? ` · ${cur.method}` : ""} · ${String(cur.payment_date || "").slice(0, 10)}`,
+    });
+    res.json({ ok: true });
   } catch (e) { fail(res, e); }
 });
 

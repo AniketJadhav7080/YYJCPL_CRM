@@ -61,6 +61,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
 
   // Payment state
   const [showPaymentForm, setShowPaymentForm] = useState(false);
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [paymentForm, setPaymentForm] = useState(emptyPaymentForm);
 
   // Refresh the 72-hour countdown every 30 seconds.
@@ -86,7 +87,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
     setData(null);
     setShowTaskForm(false); setTaskForm(emptyTaskForm);
     setShowProposalForm(false); setProposalForm(emptyProposalForm); setProposalFile(null);
-    setSendFor(null); setShowPaymentForm(false); setExpandedTask(null); setExpandedProposal(null);
+    setSendFor(null); setShowPaymentForm(false); setEditingPaymentId(null); setExpandedTask(null); setExpandedProposal(null);
     setActionError(null); setNotice(null);
     load();
   }, [clientId, load]);
@@ -190,23 +191,26 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
   const submitProposal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!proposalForm.title.trim()) { setActionError("Proposal title is required"); return; }
+    if (!proposalFile && !proposalForm.file_url) { setActionError("Upload the proposal PDF"); return; }
+    if (proposalFile && !/\.pdf$/i.test(proposalFile.name)) { setActionError("Only PDF files are allowed for proposals"); return; }
+    if (proposalFile && proposalFile.size > 20 * 1024 * 1024) { setActionError("Proposal PDF must be 20 MB or smaller"); return; }
     setBusy(true); setActionError(null); setNotice(null);
     try {
       let file_url = proposalForm.file_url;
       let file_name = proposalForm.file_name;
       if (proposalFile) {
-        const ext = (proposalFile.name.split(".").pop() || "file").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "file";
+        const ext = "pdf";
         const fileName = `proposal-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
         const { data: up, error: upErr } = await supabase.storage.from("documents").upload(fileName, proposalFile);
         if (upErr) throw new Error(upErr.message || "File upload failed");
         file_url = (up as any)?.url || `/api/upload/${fileName}`;
         file_name = proposalFile.name;
       }
-      if (!String(proposalForm.content || "").trim() && !file_url) throw new Error("Write the proposal letter or attach a file");
+      if (!file_url) throw new Error("Upload the proposal PDF");
       const payload = {
         title: proposalForm.title, amount: proposalForm.amount === "" ? 0 : Number(proposalForm.amount),
-        task_id: proposalForm.task_id || null, content: proposalForm.content,
-        file_url: file_url || null, file_name: file_name || null,
+        task_id: proposalForm.task_id || null, content: "",
+        file_url, file_name: file_name || null,
       };
       if (proposalForm.id) {
         await api(`/api/crm/proposals/${proposalForm.id}`, { method: "PATCH", body: JSON.stringify(payload) });
@@ -268,13 +272,36 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
   };
 
   // --------------------------------------------------------------- Payments
+  const PAY_METHODS = ["bank_transfer", "upi", "cheque", "cash", "other"];
+  const closePaymentForm = () => {
+    setShowPaymentForm(false);
+    setEditingPaymentId(null);
+    setPaymentForm({ ...emptyPaymentForm, payment_date: istToday() });
+  };
+  const openEditPayment = (p: any) => {
+    setPaymentForm({
+      amount: p.amount != null ? String(p.amount) : "",
+      payment_date: String(p.date || "").slice(0, 10) || istToday(),
+      method: PAY_METHODS.includes(p.method) ? p.method : "other",
+      status: p.status || "completed",
+    });
+    setEditingPaymentId(p.id);
+    setShowPaymentForm(true);
+    setActionError(null);
+    setNotice(null);
+  };
+  const deletePayment = (p: any) => {
+    if (!confirm(`Remove payment of ${money(p.amount)}? This also removes it from Accounts and cannot be undone.`)) return;
+    run(() => api(`/api/crm/payments/${p.id}`, { method: "DELETE" }), "Payment removed");
+  };
   const submitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!(Number(paymentForm.amount) > 0)) { setActionError("Enter a payment amount greater than 0"); return; }
-    const ok = await run(() => api(`/api/crm/clients/${encodeURIComponent(clientId)}/payments`, {
-      method: "POST", body: JSON.stringify({ ...paymentForm, amount: Number(paymentForm.amount) }),
-    }), "Payment recorded");
-    if (ok) { setPaymentForm({ ...emptyPaymentForm, payment_date: istToday() }); setShowPaymentForm(false); }
+    const body = { amount: Number(paymentForm.amount), payment_date: paymentForm.payment_date, method: paymentForm.method, status: paymentForm.status };
+    const ok = editingPaymentId
+      ? await run(() => api(`/api/crm/payments/${editingPaymentId}`, { method: "PATCH", body: JSON.stringify(body) }), "Payment updated")
+      : await run(() => api(`/api/crm/clients/${encodeURIComponent(clientId)}/payments`, { method: "POST", body: JSON.stringify(body) }), "Payment recorded");
+    if (ok) closePaymentForm();
   };
 
   const busyCls = busy ? "opacity-60 pointer-events-none" : "";
@@ -286,7 +313,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
       {!data.email_configured && canWrite && (
         <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2.5 rounded-lg text-xs flex items-start gap-2">
           <AlertCircle size={15} className="mt-0.5 shrink-0" />
-          <span>Email bhejne ke liye server <code className="bg-amber-100 px-1 rounded">.env</code> me SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM) ya RESEND_API_KEY set karna hoga. Proposal draft save kar sakte hain; email tab tak nahi jayega.</span>
+          <span>To send proposal emails, configure SMTP (<code className="bg-amber-100 px-1 rounded">SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM</code>) or <code className="bg-amber-100 px-1 rounded">RESEND_API_KEY</code> in the server <code className="bg-amber-100 px-1 rounded">.env</code> file. You can still save proposal drafts, but emails will not be sent until this is configured.</span>
         </div>
       )}
       {actionError && (
@@ -305,7 +332,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
       {/* Summary strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1"><Target size={12} /> Task kiske through aaya</p>
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1"><Target size={12} /> Task source</p>
           <p className="text-sm font-medium text-slate-900 mt-1 break-words">{sourceText}</p>
           {data.client.coordinator_name && <p className="text-xs text-slate-500 mt-0.5">Coordinator: {data.client.coordinator_name}{data.client.coordinator_contact ? ` · ${data.client.coordinator_contact}` : ""}</p>}
         </div>
@@ -364,7 +391,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
                 <input required value={taskForm.title} onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })} className={inputCls} placeholder="e.g. Recruitment for 5 positions" />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Task kiske through aaya (Source)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Task source</label>
                 <select value={taskForm.source_type} onChange={(e) => setTaskForm({ ...taskForm, source_type: e.target.value })} className={inputCls}>
                   {SOURCE_OPTIONS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                 </select>
@@ -388,7 +415,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
                 </div>
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Assign Employees (kitne log kaam karenge)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Assign Employees</label>
                 <div className="flex flex-wrap gap-1.5 mb-2">
                   {taskForm.assignee_ids.map((id) => {
                     const emp = data.employees.find((x) => x.id === id);
@@ -530,8 +557,8 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
       <div className="bg-white border border-slate-200 rounded-xl p-4">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5"><FileText size={15} className="text-blue-600" /> Proposal Letters <span className="text-xs font-normal text-slate-500">({data.proposals.length})</span></p>
-            <p className="text-[11px] text-slate-500 mt-0.5">Letter CRM me hi rehta hai. Email bhejne ke baad link <b>72 hours</b> tak valid rehta hai.</p>
+            <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5"><FileText size={15} className="text-blue-600" /> Proposal Documents <span className="text-xs font-normal text-slate-500">({data.proposals.length})</span></p>
+            <p className="text-[11px] text-slate-500 mt-0.5">The proposal PDF is stored in the CRM. After the email is sent, the link stays valid for <b>72 hours</b>.</p>
           </div>
           {canWrite && (
             <button onClick={() => { if (showProposalForm) resetProposalForm(); else { setProposalForm(emptyProposalForm); setShowProposalForm(true); } }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer shrink-0">
@@ -559,16 +586,13 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
                 </select>
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Proposal Letter *</label>
-                <textarea required={!proposalForm.file_url} value={proposalForm.content} onChange={(e) => setProposalForm({ ...proposalForm, content: e.target.value })} rows={7} className={inputCls} placeholder={"Dear Sir/Madam,\n\nThank you for your interest in YYJCPL...\n\nScope of work...\nCommercials...\n\nRegards,\nYYJCPL"} />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Attach File (PDF / DOC / Image — optional)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Proposal PDF *</label>
                 <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-lg p-3 cursor-pointer hover:border-blue-400 transition bg-white">
                   <Upload size={16} className="text-slate-400" />
-                  <span className="text-xs text-slate-500 truncate">{proposalFile ? proposalFile.name : (proposalForm.file_name ? `Saved: ${proposalForm.file_name}` : "Choose file")}</span>
-                  <input key={fileInputKey} type="file" className="hidden" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" onChange={(e) => setProposalFile(e.target.files?.[0] || null)} />
+                  <span className="text-xs text-slate-500 truncate">{proposalFile ? proposalFile.name : (proposalForm.file_name ? `Saved: ${proposalForm.file_name}` : "Choose PDF file")}</span>
+                  <input key={fileInputKey} type="file" className="hidden" accept=".pdf,application/pdf" onChange={(e) => setProposalFile(e.target.files?.[0] || null)} />
                 </label>
+                <p className="text-[11px] text-slate-500 mt-1">PDF only, up to 20 MB. Upload the complete proposal document that should be sent to the client.{proposalForm.file_url ? " Choose a new PDF to replace the current file." : ""}</p>
               </div>
             </div>
             <div className="flex justify-end gap-2">
@@ -666,13 +690,15 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
                   {open && (
                     <div className="mt-3 pt-3 border-t border-slate-200 bg-white rounded-lg p-3">
                       <div className="flex items-center justify-between mb-1.5">
-                        <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Letter Preview</p>
+                        <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">{String(p.content || "").trim() ? "Letter Preview" : "Proposal Document"}</p>
                         {p.public_url && status !== "draft" && <a href={p.public_url} target="_blank" rel="noreferrer" className="text-[11px] text-blue-600 hover:underline">Open public view</a>}
                       </div>
-                      <p className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">{p.content || "No letter text (file attached)."}</p>
-                      {p.file_url && (
-                        <a href={p.file_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 mt-2 text-xs text-blue-600 hover:underline"><FileText size={13} /> {p.file_name || "Attached file"}</a>
+                      {String(p.content || "").trim() && (
+                        <p className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed mb-2">{p.content}</p>
                       )}
+                      {p.file_url ? (
+                        <a href={p.file_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 px-3 py-2 rounded-lg hover:bg-blue-100"><FileText size={14} /> View Proposal PDF{p.file_name ? ` — ${p.file_name}` : ""}</a>
+                      ) : (!String(p.content || "").trim() && <p className="text-sm text-slate-500">No document attached.</p>)}
                     </div>
                   )}
                 </div>
@@ -687,7 +713,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
         <div className="flex items-center justify-between mb-3">
           <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5"><Wallet size={15} className="text-blue-600" /> Financial Status / Payment</p>
           {canWrite && (
-            <button onClick={() => { setShowPaymentForm(!showPaymentForm); setPaymentForm({ ...emptyPaymentForm, payment_date: istToday() }); }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">
+            <button onClick={() => { if (showPaymentForm) closePaymentForm(); else { setEditingPaymentId(null); setPaymentForm({ ...emptyPaymentForm, payment_date: istToday() }); setShowPaymentForm(true); } }} className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-medium cursor-pointer">
               {showPaymentForm ? <X size={14} /> : <Plus size={14} />} {showPaymentForm ? "Cancel" : "Add Payment"}
             </button>
           )}
@@ -714,6 +740,7 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
 
         {showPaymentForm && canWrite && (
           <form onSubmit={submitPayment} className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-3 grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
+            {editingPaymentId && <p className="col-span-full text-[11px] font-semibold text-blue-700">Editing payment — update the details and click Update Payment.</p>}
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Amount (₹) *</label>
               <input required type="number" min="0.01" step="0.01" value={paymentForm.amount} onChange={(e) => setPaymentForm({ ...paymentForm, amount: e.target.value })} className={inputCls} />
@@ -737,9 +764,10 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
               <select value={paymentForm.status} onChange={(e) => setPaymentForm({ ...paymentForm, status: e.target.value })} className={inputCls}>
                 <option value="completed">Received</option>
                 <option value="pending">Pending</option>
+                {editingPaymentId && <option value="failed">Failed</option>}
               </select>
             </div>
-            <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 cursor-pointer">Save Payment</button>
+            <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 cursor-pointer">{editingPaymentId ? "Update Payment" : "Save Payment"}</button>
           </form>
         )}
 
@@ -754,7 +782,15 @@ export default function CompanyTracker({ clientId, onChanged }: { clientId: stri
                       <p className="font-semibold text-slate-900">{money(p.amount)}</p>
                       <p className="text-slate-500">{fmtDate(p.date)}{p.method ? ` · ${String(p.method).replace(/_/g, " ")}` : ""}{p.source === "receipt" ? " · receipt" : ""}</p>
                     </div>
-                    <span className={`px-2 py-0.5 rounded-full font-medium capitalize ${STATUS_BADGE[p.status] || "bg-slate-100 text-slate-700"}`}>{p.status}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`px-2 py-0.5 rounded-full font-medium capitalize ${STATUS_BADGE[p.status] || "bg-slate-100 text-slate-700"}`}>{p.status}</span>
+                      {canWrite && p.source === "sales_payment" && (
+                        <>
+                          <button onClick={() => openEditPayment(p)} className="p-1 rounded-md text-slate-500 hover:text-blue-700 hover:bg-blue-50 cursor-pointer" title="Edit payment"><Pencil size={12} /></button>
+                          <button onClick={() => deletePayment(p)} className="p-1 rounded-md text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer" title="Remove payment"><Trash2 size={12} /></button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

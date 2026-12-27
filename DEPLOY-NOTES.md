@@ -8,7 +8,14 @@
 
 ## 1. What changed in this build
 
-### Monthly Paid Leave policy (latest)
+### CRM Tracker fixes — PDF proposals, payment edit/delete, English labels (latest)
+- **Proposal PDF upload (PDF-only):** the typed “Proposal Letter” box is removed. A **Proposal PDF** upload is now required (PDF only, up to 20 MB) when saving or editing a proposal draft. The uploaded PDF is linked in the email, on the client’s public proposal page (“View / Download Proposal PDF”), and in the CRM proposal list. Older proposals that already have typed text stay visible as before; editing an old draft now requires uploading a PDF.
+- **Financial Status / Payment — Edit & Remove:** payments added from CRM Tracker now show **Edit** (pencil) and **Remove** (trash, with confirmation) buttons. Amount, date, method and status (Received / Pending / Failed) can be corrected; each change or removal is written to the company’s Recent Activity. Since these are the same `sales_payments` rows, corrections also reflect in Accounts. Receipts from Accounts remain read-only in CRM.
+- **English labels:** all Hinglish strings in CRM Tracker are replaced with English — “Task source”, “Assign Employees”, the 72-hour PDF note, the email-setup banner, and “Proposal Documents”.
+- **No database migration** is needed for this build (uses existing `crm_proposals`, `sales_payments` tables). No schema changes.
+- **Proposal email still needs server `.env` settings** (`RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, plus `PUBLIC_APP_URL=https://crm.tuktuk.live`) and `nodemailer` installed in `server/` if SMTP is used. After adding them: `pm2 restart crm-api`.
+
+### Monthly Paid Leave policy (previous build)
 - **Old 12 Medical + 12 Casual per financial year is replaced by month-wise “Paid Leave”.** Leave type in the UI is now **Paid Leave** or **Unpaid Leave (LWP)**. Legacy medical/casual rows are treated as Paid Leave automatically (no data migration needed).
 - **Defaults:** **IT Department** = 0 paid leaves/month, **Saturday + Sunday off**, and **flexible timing** (worked hours are recorded, but no late/early penalty and no fixed 10:00–19:00 shift). **All other employees** = 1 paid leave/month and **Sunday off only (Saturday is a working day)**.
 - **HR/Owner can set each employee’s monthly quota individually:** HRMS → **Settings → Monthly Paid Leave Entitlements**. Pick the month, enter any quota (0, 1, 2 …), optional note, Save. “Default” rows follow the department default; custom rows show **Custom** and can be reset with the reset button. Each change is audited.
