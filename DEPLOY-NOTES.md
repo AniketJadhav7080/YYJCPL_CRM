@@ -14,7 +14,20 @@
 - **English labels:** all Hinglish strings in CRM Tracker are replaced with English — “Task source”, “Assign Employees”, the 72-hour PDF note, and “Proposal Documents”.
 - **Email setup banner removed:** the amber banner that exposed server `.env` / SMTP details on each company tracker is no longer shown to users. If email settings are missing, the error only appears on the red message line when someone actually clicks **Send Email**.
 - **No database migration** is needed for this build (uses existing `crm_proposals`, `sales_payments` tables). No schema changes.
-- **Proposal email still needs server `.env` settings** (`RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, plus `PUBLIC_APP_URL=https://crm.tuktuk.live`) and `nodemailer` installed in `server/` if SMTP is used. After adding them: `pm2 restart crm-api`.
+- **Proposal email still needs server `.env` settings** — **AWS SES API** (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SES_REGION`, `AWS_SES_FROM_EMAIL`, optional `AWS_SESSION_TOKEN`), **or** `RESEND_API_KEY` + `MAIL_FROM`, **or** `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` — plus `PUBLIC_APP_URL=https://crm.tuktuk.live`. Run `npm install --omit=dev` in **both** the project root and `server/` (installs `@aws-sdk/client-sesv2` for SES and `nodemailer` for SMTP). After adding the settings: `pm2 restart crm-api`.
+
+### AWS SES API for proposal email (latest)
+- **New mail provider (first configured one wins):** 1) **AWS SES API** via `@aws-sdk/client-sesv2` using IAM keys — `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SES_REGION` (or `AWS_REGION`), `AWS_SES_FROM_EMAIL` (or `MAIL_FROM`), optional `AWS_SESSION_TOKEN`; 2) Resend (`RESEND_API_KEY`); 3) SMTP (`SMTP_*`).
+- **AWS requirements:** the IAM user needs `ses:SendEmail` permission (e.g. `AmazonSESFullAccess` or a narrow policy allowing `ses:SendEmail` on the verified identity); `AWS_SES_FROM_EMAIL` must be on a **verified SES identity/domain** (e.g. `support@yyjcpl.com` once `yyjcpl.com` is verified); the SES account must be **out of sandbox** to email real clients; `AWS_SES_REGION` must match where the identity is verified (e.g. `ap-south-1`).
+- **Production `server/.env` block:**
+  ```
+  AWS_ACCESS_KEY_ID=...
+  AWS_SECRET_ACCESS_KEY=...
+  AWS_SES_REGION=ap-south-1
+  AWS_SES_FROM_EMAIL=YYJCPL <support@yyjcpl.com>
+  PUBLIC_APP_URL=https://crm.tuktuk.live
+  ```
+- **Deploy steps for this build:** extract `yyjcpl-crm-mysql.zip` at the project root, run `npm install --omit=dev` in both the project root and `server/`, `pm2 restart crm-api`. No DB migration needed. If sending fails, the red message on Send Email now names the AWS error (e.g. "Email address is not verified", "not authorized to perform ses:SendEmail", sandbox error).
 
 ### Monthly Paid Leave policy (previous build)
 - **Old 12 Medical + 12 Casual per financial year is replaced by month-wise “Paid Leave”.** Leave type in the UI is now **Paid Leave** or **Unpaid Leave (LWP)**. Legacy medical/casual rows are treated as Paid Leave automatically (no data migration needed).

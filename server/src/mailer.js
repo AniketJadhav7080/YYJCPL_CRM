@@ -1,22 +1,104 @@
 // Outbound email for CRM proposals.
 //
-// Two providers are supported so production can use whichever it already has:
-//   1. Resend HTTP API  -> set RESEND_API_KEY (and optional MAIL_FROM)
-//   2. SMTP via nodemailer -> set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS
+// Three providers are supported; the first fully configured one is used:
+//   1. AWS SES API       -> AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+//                           AWS_SES_REGION (or AWS_REGION),
+//                           AWS_SES_FROM_EMAIL (or MAIL_FROM).
+//                           Optional AWS_SESSION_TOKEN.
+//   2. Resend HTTP API   -> RESEND_API_KEY (and optional MAIL_FROM)
+//   3. SMTP via nodemailer -> SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS
 //      (optional SMTP_SECURE=true/false, SMTP_FROM / MAIL_FROM)
 //
-// If neither is configured we throw a 503 with a clear message; the proposal
+// If none is configured we throw a 503 with a clear message; the proposal
 // stays as a draft so it can be sent after the server .env is updated.
 
+const DEFAULT_FROM = "no-reply@yyjcpl.local";
+
+function sesRegion() {
+  return process.env.AWS_SES_REGION || process.env.AWS_REGION || "";
+}
+
+function sesFromAddress() {
+  return process.env.AWS_SES_FROM_EMAIL || process.env.MAIL_FROM || DEFAULT_FROM;
+}
+
+function sesConfigured() {
+  return !!(
+    process.env.AWS_ACCESS_KEY_ID &&
+    process.env.AWS_SECRET_ACCESS_KEY &&
+    sesRegion() &&
+    (process.env.AWS_SES_FROM_EMAIL || process.env.MAIL_FROM)
+  );
+}
+
 function fromAddress() {
-  return process.env.MAIL_FROM || process.env.SMTP_FROM || process.env.SMTP_USER || "no-reply@yyjcpl.local";
+  return process.env.MAIL_FROM || process.env.SMTP_FROM || process.env.SMTP_USER || DEFAULT_FROM;
 }
 
 function mailConfigured() {
-  return !!(process.env.RESEND_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS));
+  return !!(
+    sesConfigured() ||
+    process.env.RESEND_API_KEY ||
+    (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)
+  );
+}
+
+async function sendViaSes({ to, subject, text, html }) {
+  let sdk;
+  try {
+    sdk = await import("@aws-sdk/client-sesv2");
+  } catch {
+    const err = new Error("AWS SES library is not installed on the server. Run: npm install --omit=dev in server/ and restart crm-api.");
+    err.status = 503;
+    err.code = "EMAIL_LIBRARY_MISSING";
+    throw err;
+  }
+
+  const { SESv2Client, SendEmailCommand } = sdk;
+  const credentials = {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+  };
+  if (process.env.AWS_SESSION_TOKEN) credentials.sessionToken = process.env.AWS_SESSION_TOKEN;
+
+  const client = new SESv2Client({ region: sesRegion(), credentials });
+  try {
+    const info = await client.send(
+      new SendEmailCommand({
+        FromEmailAddress: sesFromAddress(),
+        Destination: { ToAddresses: Array.isArray(to) ? to : [to] },
+        Content: {
+          Simple: {
+            Subject: { Data: subject, Charset: "UTF-8" },
+            Body: {
+              Text: { Data: text || "", Charset: "UTF-8" },
+              ...(html ? { Html: { Data: html, Charset: "UTF-8" } } : {}),
+            },
+          },
+        },
+      })
+    );
+    return { provider: "ses", id: info?.MessageId || null };
+  } catch (e) {
+    const detail = [e?.name || e?.code, e?.message].filter(Boolean).join(": ");
+    const err = new Error(`AWS SES could not send the email: ${detail || "unknown error"}`);
+    err.status = 502;
+    err.code = "SES_SEND_FAILED";
+    throw err;
+  } finally {
+    try {
+      client.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 export async function sendMail({ to, subject, text, html }) {
+  if (sesConfigured()) {
+    return sendViaSes({ to, subject, text, html });
+  }
+
   if (process.env.RESEND_API_KEY) {
     const from = fromAddress();
     let res;
@@ -76,7 +158,7 @@ export async function sendMail({ to, subject, text, html }) {
   }
 
   const err = new Error(
-    "Email is not configured on the server. Add SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM (or RESEND_API_KEY) to server/.env and restart crm-api."
+    "Email is not configured on the server. Add AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SES_REGION, AWS_SES_FROM_EMAIL (or SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM; or RESEND_API_KEY) to server/.env and restart crm-api."
   );
   err.status = 503;
   err.code = "EMAIL_NOT_CONFIGURED";
