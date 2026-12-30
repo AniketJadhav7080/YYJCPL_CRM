@@ -20,9 +20,14 @@
 **Deploy steps for this build:**
 1. Extract `yyjcpl-crm-mysql.zip` at the project root (`/home/ubuntu/crm-app-new`) with `unzip -o`.
 2. No new npm dependencies for this build (skip `npm install` unless you haven’t installed the previous build’s SES package).
-3. Run the new idempotent migration: `mysql -u <user> -p <db> < mysql/employee-weekly-off.sql`.
+3. Run the catch-up migration once: `mysql -u <user> -p <db> < mysql/fix-crm-audit.sql` (it also includes `employee_weekly_off`, so the separate `employee-weekly-off.sql` is optional).
 4. `pm2 restart crm-api` and `pm2 flush crm-api`. Hard-refresh the browser (Ctrl+Shift+R).
-5. Open HRMS → Settings → Weekly Off to verify the list loads; change an employee’s off pattern if needed.
+5. Open HRMS → Settings → Weekly Off to verify the list loads; check CRM Tracker and Audit Trail.
+
+### Fixed deployment issues from the previous build (latest)
+- **`crm_tasks` table missing / “CRM Tracker tables are missing”:** the CRM Tracker tables are now created automatically on server start (`server/src/ensure-schema.js`) and by `mysql/fix-crm-audit.sql`. The `crm_tasks` / `crm_proposals` definitions no longer use a foreign key to the existing `clients` table — on production that FK could fail on a collation mismatch and leave `crm_tasks` uncreated.
+- **Audit `record_id` “Data too long”:** `audit_logs.record_id` was `char(36)` while some records use `<employee_id>:<month>` (44 chars). It is widened to `varchar(255)` automatically on server start and by `mysql/fix-crm-audit.sql`; the audit writer also safely caps the value at 255 chars.
+- **Self-healing on boot:** `ensureSchema()` runs `create table if not exists` for the CRM Tracker tables (`crm_tasks`, `crm_task_assignees`, `crm_task_activities`, `crm_proposals`, `crm_work_sessions`), `employee_weekly_off`, `leave_policy`, `leave_entitlements`, and widens `audit_logs.record_id`. It never drops or alters existing data. If the DB user lacks DDL permission the error is only logged and the server still starts — in that case run `mysql/fix-crm-audit.sql` manually.
 
 ### CRM Tracker fixes — PDF proposals, payment edit/delete, English labels (previous build)
 - **Proposal PDF upload (PDF-only):** the typed “Proposal Letter” box is removed. A **Proposal PDF** upload is now required (PDF only, up to 20 MB) when saving or editing a proposal draft. The uploaded PDF is linked in the email, on the client’s public proposal page (“View / Download Proposal PDF”), and in the CRM proposal list. Older proposals that already have typed text stay visible as before; editing an old draft now requires uploading a PDF.

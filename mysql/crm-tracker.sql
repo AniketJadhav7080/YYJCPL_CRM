@@ -30,8 +30,7 @@ create table if not exists crm_tasks (
   created_at datetime not null default current_timestamp,
   updated_at datetime not null default current_timestamp,
   key idx_crm_tasks_client (client_id),
-  key idx_crm_tasks_stage (stage),
-  constraint fk_crm_task_client foreign key (client_id) references clients(id) on delete cascade
+  key idx_crm_tasks_stage (stage)
 ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;
 
 create table if not exists crm_task_assignees (
@@ -84,8 +83,7 @@ create table if not exists crm_proposals (
   updated_at datetime not null default current_timestamp,
   unique key uq_crm_proposal_token (token),
   key idx_crm_proposal_client (client_id),
-  key idx_crm_proposal_task (task_id),
-  constraint fk_crm_proposal_client foreign key (client_id) references clients(id) on delete cascade
+  key idx_crm_proposal_task (task_id)
 ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;
 
 create table if not exists crm_work_sessions (

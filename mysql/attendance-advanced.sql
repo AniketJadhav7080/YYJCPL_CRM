@@ -147,7 +147,7 @@ create table if not exists audit_logs (
   user_id char(36),
   module varchar(60) not null,
   action varchar(60) not null,
-  record_id char(36),
+  record_id varchar(255),
   old_value longtext,
   new_value longtext,
   reason text,

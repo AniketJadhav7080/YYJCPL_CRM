@@ -10,6 +10,7 @@ import attendanceRouter from "./routes/attendance.js";
 import crmRouter from "./routes/crm.js";
 import { crudRouter } from "./routes/crud.js";
 import { TABLES } from "./config.js";
+import { ensureSchema } from "./ensure-schema.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
@@ -50,6 +51,10 @@ app.use((err, req, res, _next) => {
   console.error(err);
   res.status(err.status || 500).json({ error: err.status ? err.message : "Something went wrong. Please try again." });
 });
-app.listen(port, "127.0.0.1", () => {
-  console.log(`YYJCPL CRM API listening on http://127.0.0.1:${port}`);
-});
+ensureSchema()
+  .catch((e) => console.error("[schema ensure]", e?.message || e))
+  .finally(() => {
+    app.listen(port, "127.0.0.1", () => {
+      console.log(`YYJCPL CRM API listening on http://127.0.0.1:${port}`);
+    });
+  });

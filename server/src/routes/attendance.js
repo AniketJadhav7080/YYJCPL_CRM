@@ -323,7 +323,7 @@ async function audit(user, module, action, recordId, oldValue, newValue, reason)
   try {
     await query(
       "insert into audit_logs (id, user_id, module, action, record_id, old_value, new_value, reason) values (?,?,?,?,?,?,?,?)",
-      [randomUUID(), user?.id || null, module, action, recordId || null,
+      [randomUUID(), user?.id || null, module, action, recordId ? String(recordId).slice(0, 255) : null,
        oldValue == null ? null : JSON.stringify(oldValue),
        newValue == null ? null : JSON.stringify(newValue), reason || null]
     );
