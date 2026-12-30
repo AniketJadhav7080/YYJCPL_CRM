@@ -16,7 +16,7 @@ interface Attendance {
 interface TodayData {
   settings: Settings; employee: Employee | null; today: string;
   attendance: Attendance | null; is_holiday: boolean; holiday: { name: string } | null; is_weekly_off: boolean;
-  is_flexible_time?: boolean;
+  is_flexible_time?: boolean; weekly_off_days?: string; weekly_off_label?: string;
 }
 interface LeaveBalance {
   leave_type: string; entitled: number; used: number; leave_year: string;
@@ -134,9 +134,8 @@ export default function MyAttendanceTab({ isHr = false }: { isHr?: boolean }) {
               <p className="text-sm text-slate-500">{dateStr}</p>
               <p className="text-4xl font-bold text-slate-900 tabular-nums tracking-tight mt-1">{timeStr}</p>
               <p className="text-xs text-slate-400 mt-1">
-                {today.is_flexible_time
-                  ? "Flexible timing · Saturday & Sunday off (IT Department)"
-                  : `Office hours ${today.settings.office_start?.slice(0, 5)} – ${today.settings.office_end?.slice(0, 5)} · ${today.settings.grace_minutes} min grace · Sunday off`}
+                {today.is_flexible_time ? "Flexible timing (IT Department) · " : `Office hours ${today.settings.office_start?.slice(0, 5)} – ${today.settings.office_end?.slice(0, 5)} · ${today.settings.grace_minutes} min grace · `}
+                Weekly off: {today.weekly_off_label || "—"}
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 {off && <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-700">{today.is_holiday ? `Holiday: ${today.holiday?.name || ""}` : "Weekly off"}</span>}

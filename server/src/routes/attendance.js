@@ -125,9 +125,75 @@ async function getPolicy() {
     return { ...DEFAULT_POLICY };
   }
 }
-function offDaysForEmployee(emp, policy) {
+function defaultOffDaysForEmployee(emp, policy) {
   const it = isItDepartment(emp?.department);
   return parseOffDays(it ? policy.it_weekly_off : policy.standard_weekly_off, it ? "0,6" : "0");
+}
+const WEEKLY_OFF_CHOICES = { "0": "Sunday only", "0,6": "Saturday + Sunday" };
+const WEEK_DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function normalizeWeeklyOffDays(value) {
+  const days = String(value ?? "").split(",")
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+  if (!days.length) return null;
+  return [...new Set(days)].sort((a, b) => a - b).join(",");
+}
+function weeklyOffLabel(days) {
+  const key = Array.isArray(days) ? [...days].sort((a, b) => a - b).join(",") : String(days || "");
+  if (WEEKLY_OFF_CHOICES[key]) return WEEKLY_OFF_CHOICES[key];
+  return key ? key.split(",").map((d) => WEEK_DAY_NAMES[Number(d)] || d).join(" + ") : "None";
+}
+function offDaysKey(days) {
+  return [...days].sort((a, b) => a - b).join(",");
+}
+// Effective-dated per-employee weekly-off overrides. Each row applies from its
+// effective_from date onward, so past months keep the old pattern.
+async function loadWeeklyOffOverrides() {
+  try {
+    const rows = await query("select employee_id, effective_from, off_days from employee_weekly_off order by effective_from asc");
+    const map = new Map();
+    for (const r of rows) {
+      const id = r.employee_id;
+      const eff = String(r.effective_from).slice(0, 10);
+      if (!map.has(id)) map.set(id, []);
+      map.get(id).push({ effective_from: eff, off_days: normalizeWeeklyOffDays(r.off_days) || "0" });
+    }
+    return map;
+  } catch (e) {
+    if (e?.code !== "ER_NO_SUCH_TABLE") console.error("[weekly off]", e.message);
+    return new Map();
+  }
+}
+function weeklyOffOverrideAt(overrides, employeeId, dateStr) {
+  const list = overrides?.get(employeeId);
+  if (!list || !list.length) return null;
+  const date = String(dateStr || "").slice(0, 10);
+  let found = null;
+  for (const row of list) {
+    if (row.effective_from <= date) found = row;
+    else break;
+  }
+  return found;
+}
+function offDaysOn(emp, policy, dateStr, overrides) {
+  const custom = weeklyOffOverrideAt(overrides, emp?.id, dateStr);
+  if (custom) {
+    const fallback = offDaysKey(defaultOffDaysForEmployee(emp, policy)) || "0";
+    return parseOffDays(custom.off_days, fallback);
+  }
+  return defaultOffDaysForEmployee(emp, policy);
+}
+function weeklyOffInfo(emp, policy, dateStr, overrides) {
+  const custom = weeklyOffOverrideAt(overrides, emp?.id, dateStr);
+  const offs = offDaysOn(emp, policy, dateStr, overrides);
+  return {
+    weekly_off_days: offDaysKey(offs),
+    weekly_off_label: weeklyOffLabel(offs),
+    weekly_off_custom: !!custom,
+    weekly_off_effective_from: custom?.effective_from || null,
+    default_weekly_off_days: offDaysKey(defaultOffDaysForEmployee(emp, policy)),
+    default_weekly_off_label: weeklyOffLabel(defaultOffDaysForEmployee(emp, policy)),
+  };
 }
 async function holidaysIn(from, to) {
   return query("select holiday_date, name from holidays where holiday_date between ? and ?", [from, to]);
@@ -155,12 +221,12 @@ async function resolveEntitlement(emp, month, policy) {
   return { entitled: def, is_override: false, note: null, default_days: def };
 }
 async function leaveMonthAllocation(from, to, emp, policy) {
-  const offs = offDaysForEmployee(emp, policy);
+  const overrides = await loadWeeklyOffOverrides();
   const holidays = await holidaysIn(from, to);
   const hset = new Set(holidays.map((h) => h.holiday_date));
   const map = new Map();
   for (const d of eachDate(from, to)) {
-    if (isOffDate(d, offs, hset)) continue;
+    if (isOffDate(d, offDaysOn(emp, policy, d, overrides), hset)) continue;
     const m = monthOf(d);
     map.set(m, (map.get(m) || 0) + 1);
   }
@@ -173,7 +239,7 @@ async function paidLeaveDatesInMonth(employeeId, emp, month, policy, status, exc
     "select id, leave_type, from_date, to_date from employee_leaves where employee_id = ? and status = ? and from_date <= ? and to_date >= ?",
     [employeeId, status, to, from]
   );
-  const offs = offDaysForEmployee(emp, policy);
+  const overrides = await loadWeeklyOffOverrides();
   const hset = new Set((await holidaysIn(from, to)).map((h) => h.holiday_date));
   const dates = new Set();
   for (const r of rows) {
@@ -184,7 +250,7 @@ async function paidLeaveDatesInMonth(employeeId, emp, month, policy, status, exc
     const lvTo = String(r.to_date).slice(0, 10);
     for (const d of eachDate(lvFrom < from ? from : lvFrom, lvTo > to ? to : lvTo)) {
       if (monthOf(d) !== month) continue;
-      if (isOffDate(d, offs, hset)) continue;
+      if (isOffDate(d, offDaysOn(emp, policy, d, overrides), hset)) continue;
       dates.add(d);
     }
   }
@@ -344,7 +410,8 @@ async function sendAttendanceAlerts(day, settings, employees, attRows, leaveSet,
   const end = minutesOf(settings.office_end) ?? 1140;
   if (now == null || now < end) return;
   const dow = dayOfWeek(day);
-  const workingEmployees = employees.filter((e) => !offDaysForEmployee(e, policy).includes(dow));
+  const overrides = await loadWeeklyOffOverrides();
+  const workingEmployees = employees.filter((e) => !offDaysOn(e, policy, day, overrides).includes(dow));
   if (!workingEmployees.length) return;
   const byEmp = new Map(attRows.map((a) => [a.employee_id, a]));
   const notMarked = workingEmployees
@@ -388,9 +455,7 @@ function computeTimes(row, settings, flexible = false) {
 async function workingDaysBetween(from, to, settings, emp) {
   if (!from || !to || to < from) return 0;
   const holidays = await holidaysIn(from, to);
-  const hset = new Set(holidays.map((h) => h.holiday_date));
   const policy = await getPolicy();
-  const offs = offDaysForEmployee(emp, policy);
   const alloc = await leaveMonthAllocation(from, to, emp, policy);
   return alloc.reduce((sum, a) => sum + a.days, 0);
 }
@@ -455,7 +520,8 @@ router.get("/today", async (req, res) => {
     const rows = emp ? await query("select * from employee_attendance where employee_id = ? and attendance_date = ? limit 1", [emp.id, today]) : [];
     const holidays = await holidaysIn(today, today);
     const policy = await getPolicy();
-    const offs = offDaysForEmployee(emp, policy);
+    const overrides = await loadWeeklyOffOverrides();
+    const offs = offDaysOn(emp, policy, today, overrides);
     res.json({
       data: {
         settings,
@@ -465,6 +531,8 @@ router.get("/today", async (req, res) => {
         is_holiday: holidays.length > 0,
         holiday: holidays[0] || null,
         is_weekly_off: offs.includes(dayOfWeek(today)),
+        weekly_off_days: offDaysKey(offs),
+        weekly_off_label: weeklyOffLabel(offs),
         is_flexible_time: isItDepartment(emp?.department),
         policy,
       },
@@ -481,7 +549,8 @@ router.post("/punch-in", async (req, res) => {
     await assertOpen(monthOf(now.date));
     const holidays = await holidaysIn(now.date, now.date);
     const policy = await getPolicy();
-    if (offDaysForEmployee(emp, policy).includes(dayOfWeek(now.date)) || holidays.length) {
+    const overrides = await loadWeeklyOffOverrides();
+    if (offDaysOn(emp, policy, now.date, overrides).includes(dayOfWeek(now.date)) || holidays.length) {
       return res.status(400).json({ error: "Today is your weekly off or a holiday. Contact HR if you are working." });
     }
     const flexible = isItDepartment(emp.department);
@@ -727,10 +796,11 @@ router.get("/live", async (req, res) => {
     const map = new Map(att.map((a) => [a.employee_id, a]));
     const holidays = await holidaysIn(date, date);
     const policy = await getPolicy();
+    const overrides = await loadWeeklyOffOverrides();
     const dow = dayOfWeek(date);
     const rows = employees.map((e) => {
       const a = map.get(e.id);
-      const isOff = offDaysForEmployee(e, policy).includes(dow);
+      const isOff = offDaysOn(e, policy, date, overrides).includes(dow);
       let state = "absent";
       if (a) {
         if (a.status === "leave") state = "leave";
@@ -751,7 +821,7 @@ router.get("/live", async (req, res) => {
       data: {
         date, settings, rows,
         holiday: holidays[0] || null,
-        is_weekly_off: parseOffDays(policy.standard_weekly_off, "0").includes(dow),
+        is_weekly_off: employees.length > 0 && employees.every((e) => offDaysOn(e, policy, date, overrides).includes(dow)),
         summary: {
           total: rows.length,
           in: rows.filter((r) => r.state === "in").length,
@@ -800,7 +870,8 @@ router.get("/dashboard-summary", async (req, res) => {
     const leaveSet = new Set(leaves.map((l) => l.employee_id));
     const holidays = await holidaysIn(day, day);
     const dow = dayOfWeek(day);
-    const isOff = parseOffDays(policy.standard_weekly_off, "0").includes(dow) || holidays.length > 0;
+    const overrides = await loadWeeklyOffOverrides();
+    const isOff = (employees.length > 0 && employees.every((e) => offDaysOn(e, policy, day, overrides).includes(dow))) || holidays.length > 0;
     const activeAtt = att.filter((a) => activeIds.has(a.employee_id));
     const activeMap = new Map(employees.map((e) => [e.id, e]));
     const presentSet = new Set(activeAtt.filter((a) => a.status === "present").map((a) => a.employee_id));
@@ -808,7 +879,7 @@ router.get("/dashboard-summary", async (req, res) => {
     for (const id of leaveSet) if (activeIds.has(id)) leaveToday.add(id);
     const markedIds = new Set(activeAtt.map((a) => a.employee_id));
     const notMarked = holidays.length ? 0 : employees.filter((e) =>
-      !offDaysForEmployee(e, policy).includes(dow) && !markedIds.has(e.id) && !leaveSet.has(e.id)
+      !offDaysOn(e, policy, day, overrides).includes(dow) && !markedIds.has(e.id) && !leaveSet.has(e.id)
     ).length;
     const late = activeAtt.filter((a) => !isItDepartment(activeMap.get(a.employee_id)?.department) && Number(a.late_minutes) > 0).length;
     const early = activeAtt.filter((a) => !isItDepartment(activeMap.get(a.employee_id)?.department) && Number(a.early_minutes) > 0).length;
@@ -1061,6 +1132,8 @@ router.get("/leave-entitlements", async (req, res) => {
       "select id, full_name, department, designation, photo_url, status from employees where status='active' order by full_name"
     );
     if (req.query.employee_id) employees = employees.filter((e) => e.id === String(req.query.employee_id));
+    const overrides = await loadWeeklyOffOverrides();
+    const today = todayStr();
     const data = [];
     for (const e of employees) {
       const bal = await getMonthlyBalance(e, month, policy);
@@ -1068,6 +1141,7 @@ router.get("/leave-entitlements", async (req, res) => {
         employee_id: e.id, full_name: e.full_name, department: e.department,
         designation: e.designation, photo_url: e.photo_url,
         month, is_it: isItDepartment(e.department), ...bal,
+        ...weeklyOffInfo(e, policy, today, overrides),
       });
     }
     res.json({ data, month, policy });
@@ -1112,14 +1186,87 @@ router.put("/leave-entitlements", async (req, res) => {
       employee_id: emp.id, employee_name: emp.full_name, month,
       paid_days: reset ? null : bal.entitled, reset, default_days: bal.default_days,
     }, b.note || null);
+    const overrides = await loadWeeklyOffOverrides();
     res.json({
       data: {
         employee_id: emp.id, full_name: emp.full_name, department: emp.department,
         designation: emp.designation, photo_url: emp.photo_url,
         month, is_it: isItDepartment(emp.department), ...bal,
+        ...weeklyOffInfo(emp, policy, todayStr(), overrides),
       },
     });
   } catch (e) { console.error("[leave entitlement save]", e); res.status(500).json({ error: "Could not save paid leave entitlement" }); }
+});
+
+// ---------------------------------------------------------------------------
+// Per-employee weekly off (HR / Owner). Defaults stay department-based (IT =
+// Saturday + Sunday, others = Sunday only); a row in employee_weekly_off
+// overrides the default from its effective date onward. Past dates keep the
+// pattern that applied then. IT flexible timing stays department-based.
+// ---------------------------------------------------------------------------
+const WEEKLY_OFF_VALUES = new Set(Object.keys(WEEKLY_OFF_CHOICES));
+
+router.get("/weekly-off", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can view weekly off settings" });
+    const policy = await getPolicy();
+    const today = todayStr();
+    const employees = await query(
+      "select id, full_name, department, designation, photo_url from employees where status='active' order by full_name"
+    );
+    const overrides = await loadWeeklyOffOverrides();
+    const data = employees.map((e) => ({
+      employee_id: e.id, full_name: e.full_name, department: e.department,
+      designation: e.designation, photo_url: e.photo_url,
+      is_it: isItDepartment(e.department),
+      ...weeklyOffInfo(e, policy, today, overrides),
+    }));
+    res.json({ data, today, options: Object.entries(WEEKLY_OFF_CHOICES).map(([value, label]) => ({ value, label })) });
+  } catch (e) { console.error("[weekly off list]", e); res.status(500).json({ error: "Could not load weekly off settings" }); }
+});
+
+router.put("/weekly-off", async (req, res) => {
+  try {
+    if (!isHr(req.user)) return res.status(403).json({ error: "Only HR or Owner can change weekly off settings" });
+    const b = req.body || {};
+    const employeeId = String(b.employee_id || "");
+    if (!employeeId) return res.status(400).json({ error: "employee_id is required" });
+    const offDays = normalizeWeeklyOffDays(b.off_days);
+    if (!offDays || !WEEKLY_OFF_VALUES.has(offDays)) {
+      return res.status(400).json({ error: "Weekly off must be Sunday only or Saturday + Sunday" });
+    }
+    const emp = await employeeById(employeeId);
+    if (!emp) return res.status(404).json({ error: "Employee not found" });
+    const policy = await getPolicy();
+    const today = todayStr();
+    const before = await loadWeeklyOffOverrides();
+    const prevInfo = weeklyOffInfo(emp, policy, today, before);
+    try {
+      await query(
+        "insert into employee_weekly_off (employee_id, effective_from, off_days, updated_by, updated_at) values (?,?,?,?,?) on duplicate key update off_days=values(off_days), updated_by=values(updated_by), updated_at=values(updated_at)",
+        [emp.id, today, offDays, req.user.id, nowIst().datetime]
+      );
+    } catch (e) {
+      if (e?.code === "ER_NO_SUCH_TABLE") {
+        return res.status(500).json({ error: "Weekly off table is missing. Run mysql/employee-weekly-off.sql on the database." });
+      }
+      throw e;
+    }
+    const after = await loadWeeklyOffOverrides();
+    const info = weeklyOffInfo(emp, policy, today, after);
+    await audit(req.user, "employee_weekly_off", "update", `${emp.id}:${today}`, {
+      employee_id: emp.id, employee_name: emp.full_name, weekly_off_days: prevInfo.weekly_off_days, weekly_off_label: prevInfo.weekly_off_label,
+    }, {
+      employee_id: emp.id, employee_name: emp.full_name, weekly_off_days: info.weekly_off_days, weekly_off_label: info.weekly_off_label, effective_from: today,
+    });
+    res.json({
+      data: {
+        employee_id: emp.id, full_name: emp.full_name, department: emp.department,
+        designation: emp.designation, photo_url: emp.photo_url,
+        is_it: isItDepartment(emp.department), ...info,
+      },
+    });
+  } catch (e) { console.error("[weekly off save]", e); res.status(500).json({ error: "Could not save weekly off setting" }); }
 });
 
 router.post("/leaves", async (req, res) => {
@@ -1444,11 +1591,12 @@ router.get("/register", async (req, res) => {
     const settings = await getSettings();
     const policy = await getPolicy();
     const dow = dayOfWeek(date);
-    const isWeeklyOff = parseOffDays(policy.standard_weekly_off, "0").includes(dow);
     const holidays = await holidaysIn(date, date);
     const employees = await query(
       "select id, full_name, department, designation, photo_url from employees where status='active' order by full_name"
     );
+    const overrides = await loadWeeklyOffOverrides();
+    const isWeeklyOff = employees.length > 0 && employees.every((e) => offDaysOn(e, policy, date, overrides).includes(dow));
     const att = await query("select * from employee_attendance where attendance_date = ?", [date]);
     const leaves = await query(
       "select employee_id from employee_leaves where status='approved' and from_date <= ? and to_date >= ?",
@@ -1460,7 +1608,7 @@ router.get("/register", async (req, res) => {
       const a = map.get(e.id);
       if (a) return { ...a, employee_name: e.full_name, department: e.department, designation: e.designation, photo_url: e.photo_url, marked: true, exception: attendanceException(a, settings, date) };
       const onLeave = leaveSet.has(e.id);
-      const off = offDaysForEmployee(e, policy).includes(dow) || holidays.length > 0;
+      const off = offDaysOn(e, policy, date, overrides).includes(dow) || holidays.length > 0;
       return {
         id: `synthetic-${e.id}`,
         employee_id: e.id,
@@ -1597,11 +1745,11 @@ async function monthSummary(month, employeeId, settings) {
   const policy = await getPolicy();
   const dayOf = (v) => String(v).slice(0, 10);
   const out = [];
+  const overrides = await loadWeeklyOffOverrides();
   for (const e of employees) {
-    const offs = offDaysForEmployee(e, policy);
     const join = e.joining_date ? dayOf(e.joining_date) : null;
     const start = join && join > from ? join : from;
-    const workingDates = start > end ? [] : eachDate(start, end).filter((d) => !offs.includes(dayOfWeek(d)) && !hset.has(d));
+    const workingDates = start > end ? [] : eachDate(start, end).filter((d) => !offDaysOn(e, policy, d, overrides).includes(dayOfWeek(d)) && !hset.has(d));
     const workingSet = new Set(workingDates);
     const rows = att.filter((a) => a.employee_id === e.id);
     const presentDates = new Set(rows.filter((r) => r.status === "present").map((r) => dayOf(r.attendance_date)).filter((d) => workingSet.has(d)));
@@ -1710,6 +1858,7 @@ const AUDIT_MODULE_LABELS = {
   employee_attendance: "Attendance",
   employee_leaves: "Leave",
   leave_entitlements: "Paid leave entitlement",
+  employee_weekly_off: "Weekly off",
   attendance_corrections: "Attendance correction",
   attendance_periods: "Month lock / reopen",
   attendance_settings: "Attendance settings",
@@ -1769,6 +1918,12 @@ function auditDetails(row) {
       const grace = after.grace_minutes ?? before.grace_minutes;
       return start ? `Office hours ${auditTime(start)}–${auditTime(end)}${grace != null ? ` · ${grace}-minute grace` : ""}` : "Attendance settings updated";
     }
+    case "employee_weekly_off": {
+      const before = auditJson(row.old_value);
+      const label = d.weekly_off_label || before.weekly_off_label || "";
+      const name = d.employee_name || before.employee_name || "";
+      return `${name ? `${name} · ` : ""}Weekly off ${label}${d.effective_from ? ` · effective ${d.effective_from}` : ""}`;
+    }
     case "attendance_reports": {
       const params = d.params || {};
       return `${String(d.type || "Attendance").replace(/_/g, " ")} report${params.month || params.date ? ` · ${params.month || params.date}` : ""} exported as CSV`;
@@ -1794,10 +1949,11 @@ async function buildReport(type, q, _user) {
     const map = new Map(att.map((a) => [a.employee_id, a]));
     const holiday = (await holidaysIn(date, date))[0] || null;
     const policy = await getPolicy();
+    const overrides = await loadWeeklyOffOverrides();
     const dow = dayOfWeek(date);
     return employees.map((e) => {
       const a = map.get(e.id);
-      const weeklyOff = offDaysForEmployee(e, policy).includes(dow);
+      const weeklyOff = offDaysOn(e, policy, date, overrides).includes(dow);
       let status = "absent";
       if (a) status = a.status;
       else if (leaveSet.has(e.id)) status = "leave";

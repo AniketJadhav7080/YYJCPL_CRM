@@ -37,6 +37,7 @@ Copy-Item "mysql\client-requirement-fields.sql" "$deployDir\mysql\client-require
 Copy-Item "mysql\client-changes-docs-roles-leaves.sql" "$deployDir\mysql\client-changes-docs-roles-leaves.sql"
 Copy-Item "mysql\crm-tracker.sql" "$deployDir\mysql\crm-tracker.sql"
 Copy-Item "mysql\monthly-paid-leave.sql" "$deployDir\mysql\monthly-paid-leave.sql"
+Copy-Item "mysql\employee-weekly-off.sql" "$deployDir\mysql\employee-weekly-off.sql"
 Copy-Item "DEPLOY-NOTES.md" "$deployDir\DEPLOY-NOTES.md"
 
 # Copy ESM entry points and root manifest (dependencies match package.json)
@@ -59,7 +60,14 @@ DB_NAME=your_db_name
 JWT_SECRET=your_jwt_secret
 CORS_ORIGIN=https://crm.tuktuk.live
 PUBLIC_APP_URL=https://crm.tuktuk.live
-# CRM proposal email - configure ONE option:
+# CRM proposal email - configure ONE option (first configured wins):
+# Option 0: AWS SES API
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_SES_REGION=ap-south-1
+# AWS_SES_FROM_EMAIL=YYJCPL <support@yyjcpl.com>
+# AWS_SESSION_TOKEN=
+# Option A: SMTP
 # SMTP_HOST=smtp.yourdomain.com
 # SMTP_PORT=587
 # SMTP_SECURE=false
@@ -103,6 +111,7 @@ $hasAttSql = ($names | Where-Object { $_ -eq 'mysql/attendance-advanced.sql' }).
 $hasNewSql = ($names | Where-Object { $_ -eq 'mysql/client-changes-docs-roles-leaves.sql' }).Count
 $hasCrmSql = ($names | Where-Object { $_ -eq 'mysql/crm-tracker.sql' }).Count
 $hasPaidLeaveSql = ($names | Where-Object { $_ -eq 'mysql/monthly-paid-leave.sql' }).Count
+$hasWeeklyOffSql = ($names | Where-Object { $_ -eq 'mysql/employee-weekly-off.sql' }).Count
 $hasCrmRoute = ($names | Where-Object { $_ -eq 'server/src/routes/crm.js' }).Count
 $hasMailer = ($names | Where-Object { $_ -eq 'server/src/mailer.js' }).Count
 $hasServerPkg = ($names | Where-Object { $_ -eq 'server/package.json' }).Count
@@ -120,10 +129,11 @@ Write-Host ("attendance-advanced.sql (must be 1): {0}" -f $hasAttSql)
 Write-Host ("client-changes-docs-roles-leaves.sql (must be 1): {0}" -f $hasNewSql)
 Write-Host ("crm-tracker.sql (must be 1): {0}" -f $hasCrmSql)
 Write-Host ("monthly-paid-leave.sql (must be 1): {0}" -f $hasPaidLeaveSql)
+Write-Host ("employee-weekly-off.sql (must be 1): {0}" -f $hasWeeklyOffSql)
 Write-Host ("server/src/routes/crm.js (must be 1): {0}" -f $hasCrmRoute)
 Write-Host ("server/src/mailer.js (must be 1): {0}" -f $hasMailer)
 Write-Host ("server/package.json (must be 1): {0}" -f $hasServerPkg)
-if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1 -or $hasCrmSql -ne 1 -or $hasPaidLeaveSql -ne 1 -or $hasCrmRoute -ne 1 -or $hasMailer -ne 1 -or $hasServerPkg -ne 1) {
+if ($backslashes -gt 0 -or $hasEnv -gt 0 -or $hasDistJs -ne 1 -or $hasCrud -ne 1 -or $hasAttendance -ne 1 -or $hasAttSql -ne 1 -or $hasNewSql -ne 1 -or $hasCrmSql -ne 1 -or $hasPaidLeaveSql -ne 1 -or $hasWeeklyOffSql -ne 1 -or $hasCrmRoute -ne 1 -or $hasMailer -ne 1 -or $hasServerPkg -ne 1) {
     Write-Host "`nVERIFICATION FAILED - do not ship this zip!" -ForegroundColor Red
     exit 1
 }

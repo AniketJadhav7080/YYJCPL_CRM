@@ -207,10 +207,10 @@ export default function EmployeesTab() {
                     Remaining <span className="font-semibold text-green-700">{Number(leaveInfo.remaining)}</span>
                     {leaveInfo.is_override ? " · Custom quota set by HR/Owner" : " · Default quota"}
                   </p>
-                  <p>Weekly off: {leaveInfo.is_it ? "Saturday + Sunday (IT team, flexible timing)" : "Sunday only (Saturday working)"} · Paid leave resets monthly; unused days lapse.</p>
+                  <p>Weekly off: {leaveInfo.weekly_off_label || (leaveInfo.is_it ? "Saturday + Sunday" : "Sunday only")}{leaveInfo.is_it ? " · Flexible timing (IT Department)" : ""} · Paid leave resets monthly; unused days lapse.</p>
                 </>
               ) : <p className="text-slate-400">Loading paid leave details...</p>}
-              <p className="text-[11px] text-slate-400">Change the monthly quota in HRMS → Settings → Monthly Paid Leave Entitlements.</p>
+              <p className="text-[11px] text-slate-400">Change the monthly quota in HRMS → Settings → Monthly Paid Leave Entitlements. Change the weekly off in HRMS → Settings → Weekly Off.</p>
             </div>
           )}
           {formError && <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{formError}</div>}

@@ -59,7 +59,6 @@ export default function SettingsTab() {
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">Grace Period (minutes)</label>
             <input type="number" min={0} value={form.grace_minutes} onChange={(e) => setForm({ ...form, grace_minutes: Number(e.target.value) })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-            <p className="text-xs text-slate-400 mt-1">Late after {form.office_start?.slice(0, 5)} + {form.grace_minutes} min. Applies to non-IT employees only — IT team has flexible timing.</p>
           </div>
           <label className="flex items-center gap-2 text-sm text-slate-700 md:col-span-2">
             <input type="checkbox" checked={form.monthly_lock_enabled} onChange={(e) => setForm({ ...form, monthly_lock_enabled: e.target.checked })} className="w-4 h-4" />
@@ -82,8 +81,134 @@ export default function SettingsTab() {
         </form>
       </Panel>
 
+      <WeeklyOffPanel />
+
       <MonthlyEntitlementsPanel />
     </div>
+  );
+}
+
+interface WeeklyOffRow {
+  employee_id: string; full_name: string; department: string | null; designation: string | null;
+  photo_url: string | null; is_it: boolean;
+  weekly_off_days: string; weekly_off_label: string;
+  weekly_off_custom: boolean; weekly_off_effective_from: string | null;
+  default_weekly_off_days: string; default_weekly_off_label: string;
+}
+
+function WeeklyOffPanel() {
+  const [rows, setRows] = useState<WeeklyOffRow[]>([]);
+  const [today, setToday] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      const res = await api<{ data: WeeklyOffRow[]; today: string }>("/api/attendance/weekly-off");
+      const list = res.data || [];
+      setRows(list);
+      setToday(res.today || "");
+      const next: Record<string, string> = {};
+      list.forEach((r) => { next[r.employee_id] = r.weekly_off_days; });
+      setDrafts(next);
+    } catch (e: any) { setError(e.message); }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const saveRow = async (row: WeeklyOffRow) => {
+    const value = drafts[row.employee_id];
+    if (value === undefined || value === row.weekly_off_days) return;
+    setBusyId(row.employee_id); setError(null); setNotice(null);
+    try {
+      const res = await api<{ data: WeeklyOffRow }>("/api/attendance/weekly-off", {
+        method: "PUT",
+        body: JSON.stringify({ employee_id: row.employee_id, off_days: value }),
+      });
+      const updated = res.data;
+      setRows((prev) => prev.map((r) => (r.employee_id === row.employee_id ? { ...r, ...updated } : r)));
+      setDrafts((prev) => ({ ...prev, [row.employee_id]: updated.weekly_off_days }));
+      const eff = updated.weekly_off_effective_from ? ` from ${updated.weekly_off_effective_from}` : "";
+      setNotice(`${row.full_name}'s weekly off set to ${updated.weekly_off_label}${eff} onward.`);
+    } catch (e: any) { setError(e.message); }
+    setBusyId(null);
+  };
+
+  return (
+    <Panel title="Weekly Off">
+      <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/50 text-xs text-slate-500">
+        <span>Default: IT Department = Saturday + Sunday, all other employees = Sunday only. Each employee can be changed here — a change applies from the date you save it onward (today: <span className="font-medium text-slate-700">{today || "—"}</span>); earlier attendance is not changed. IT flexible timing is unchanged.</span>
+      </div>
+      {error && <div className="mx-5 mt-4 bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 rounded-lg text-sm">{error}</div>}
+      {notice && <div className="mx-5 mt-4 bg-green-50 border border-green-200 text-green-700 px-4 py-2.5 rounded-lg text-sm">{notice}</div>}
+      {loading ? <p className="text-sm text-slate-500 p-5">Loading employees...</p> : rows.length === 0 ? <p className="text-sm text-slate-500 p-5">No active employees found.</p> : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-100">
+                {["Employee", "Department", "Weekly Off", "Applies From", "Action"].map((h) => (
+                  <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const draft = drafts[r.employee_id] ?? r.weekly_off_days;
+                const changed = draft !== r.weekly_off_days;
+                const busy = busyId === r.employee_id;
+                return (
+                  <tr key={r.employee_id} className="border-b border-slate-50 hover:bg-slate-50">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        <Avatar src={r.photo_url} name={r.full_name} size={28} />
+                        <div>
+                          <span className="font-medium whitespace-nowrap">{r.full_name}</span>
+                          {r.is_it && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium">IT · flexible timing</span>}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap text-slate-600">{r.department || "—"}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={draft}
+                          onChange={(e) => setDrafts((prev) => ({ ...prev, [r.employee_id]: e.target.value }))}
+                          className="px-2 py-1.5 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+                        >
+                          <option value="0">Sunday only</option>
+                          <option value="0,6">Saturday + Sunday</option>
+                        </select>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded-full font-medium bg-slate-100 text-slate-600">
+                          {r.weekly_off_custom ? "Custom" : `Default`}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap text-slate-600 text-xs">
+                      {r.weekly_off_custom && r.weekly_off_effective_from ? r.weekly_off_effective_from : "Department default"}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => saveRow(r)}
+                        disabled={busy || !changed}
+                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40 transition cursor-pointer"
+                      >
+                        <Save size={12} /> {busy ? "Saving..." : "Save"}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
   );
 }
 

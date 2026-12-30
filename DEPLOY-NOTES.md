@@ -8,7 +8,23 @@
 
 ## 1. What changed in this build
 
-### CRM Tracker fixes — PDF proposals, payment edit/delete, English labels (latest)
+### Per-employee weekly off (latest)
+- **HRMS → Settings → Weekly Off (new panel):** HR/Owner can choose **Sunday only** or **Saturday + Sunday** for any active employee — including IT Department employees. Defaults stay department-based: **IT = Saturday + Sunday**, **all others = Sunday only**.
+- **Effective from the date saved onward:** a change applies starting today (IST); earlier attendance, Day Register and past summaries are **not** rewritten. “Applies From” shows the date of the custom setting, or “Department default” if never changed.
+- **IT flexible timing is unchanged** and stays department-based (not tied to this setting).
+- **Settings cleanup:** removed the line under Grace Period about late marking applying to non-IT employees only. The “Weekly off & leave policy (fixed)” info box stays.
+- **New table:** `employee_weekly_off` (`employee_id`, `effective_from`, `off_days`, `updated_by`, `updated_at`) — additive and idempotent, does not alter/drop existing tables.
+- **Audit Trail:** each weekly-off change is logged under **Weekly off** with employee, new pattern and effective date.
+- **Where it shows:** My Attendance header and Employees → Edit now display the employee’s actual weekly off.
+
+**Deploy steps for this build:**
+1. Extract `yyjcpl-crm-mysql.zip` at the project root (`/home/ubuntu/crm-app-new`) with `unzip -o`.
+2. No new npm dependencies for this build (skip `npm install` unless you haven’t installed the previous build’s SES package).
+3. Run the new idempotent migration: `mysql -u <user> -p <db> < mysql/employee-weekly-off.sql`.
+4. `pm2 restart crm-api` and `pm2 flush crm-api`. Hard-refresh the browser (Ctrl+Shift+R).
+5. Open HRMS → Settings → Weekly Off to verify the list loads; change an employee’s off pattern if needed.
+
+### CRM Tracker fixes — PDF proposals, payment edit/delete, English labels (previous build)
 - **Proposal PDF upload (PDF-only):** the typed “Proposal Letter” box is removed. A **Proposal PDF** upload is now required (PDF only, up to 20 MB) when saving or editing a proposal draft. The uploaded PDF is linked in the email, on the client’s public proposal page (“View / Download Proposal PDF”), and in the CRM proposal list. Older proposals that already have typed text stay visible as before; editing an old draft now requires uploading a PDF.
 - **Financial Status / Payment — Edit & Remove:** payments added from CRM Tracker now show **Edit** (pencil) and **Remove** (trash, with confirmation) buttons. Amount, date, method and status (Received / Pending / Failed) can be corrected; each change or removal is written to the company’s Recent Activity. Since these are the same `sales_payments` rows, corrections also reflect in Accounts. Receipts from Accounts remain read-only in CRM.
 - **English labels:** all Hinglish strings in CRM Tracker are replaced with English — “Task source”, “Assign Employees”, the 72-hour PDF note, and “Proposal Documents”.
